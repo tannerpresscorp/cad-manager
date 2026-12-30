@@ -1,0 +1,171 @@
+name: Weekly repository audit
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly-repository-audit
+  cancel-in-progress: false
+
+jobs:
+  dependencies:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-audit.yml
+
+  audit:
+    needs: dependencies
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      security-events: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build audit report
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUDIT_RESULT: ${{ needs.dependencies.result }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          report="$(mktemp)"
+          {
+            echo "# Weekly repository audit"
+            echo
+            printf -- '- **Repository:** `%s`\n' "$REPOSITORY"
+            echo "- **Run date:** $(date -u +%Y-%m-%d)"
+            printf -- '- **Commit:** `%s`\n' "$GITHUB_SHA"
+            echo
+            echo "## Open security alerts"
+          } > "${report}"
+
+          for endpoint in \
+            "dependabot/alerts|Dependabot" \
+            "code-scanning/alerts|Code scanning" \
+            "secret-scanning/alerts|Secret scanning"
+          do
+            path="${endpoint%%|*}"
+            label="${endpoint##*|}"
+            if payload="$(gh api --paginate --slurp \
+              "repos/${REPOSITORY}/${path}?state=open&per_page=100" 2>/dev/null)"
+            then
+              count="$(jq '[.[][]] | length' <<<"${payload}")"
+              echo "- **${label}:** ${count} open alert(s)" >> "${report}"
+            else
+              echo "- **${label}:** unavailable to the workflow token" >> "${report}"
+            fi
+          done
+
+          {
+            echo
+            echo "## Vulnerable dependency summary"
+            if [[ "$AUDIT_RESULT" == success ]]; then
+              echo "The Linux Python audit found no known advisories in the application or scanner dependencies."
+            else
+              echo "Python audit did not pass. Review findings and check for scanner or network failures."
+            fi
+            echo "[View audit run](${GITHUB_SERVER_URL}/${REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+
+            echo
+            echo "## Duplicate tracked files"
+            echo
+          } >> "${report}"
+
+          python3 - >> "${report}" <<'PY'
+          import hashlib
+          import pathlib
+          import subprocess
+
+          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          hashes = {}
+          for raw in files:
+              if not raw:
+                  continue
+              path = pathlib.Path(raw.decode())
+              if path.is_symlink() or not path.is_file():
+                  continue
+              try:
+                  data = path.read_bytes()
+              except OSError:
+                  continue
+              if not data:
+                  continue
+              digest = hashlib.sha256(data).hexdigest()
+              hashes.setdefault(digest, []).append(str(path))
+
+          duplicates = [group for group in hashes.values() if len(group) > 1]
+          if not duplicates:
+              print("No byte-identical tracked files found.")
+          else:
+              for group in duplicates[:20]:
+                  print("- " + ", ".join(f"`{path}`" for path in group))
+              if len(duplicates) > 20:
+                  print(f"- ...and {len(duplicates) - 20} more duplicate group(s).")
+          PY
+
+          {
+            echo
+            echo "## Stale and unused candidates"
+            echo
+            echo "- Open pull requests older than 30 days:"
+          } >> "${report}"
+
+          gh pr list --state open --limit 100 --json number,title,createdAt \
+            --jq '.[] | select((.createdAt | fromdateiso8601) < (now - 2592000)) | "  - #\(.number) \(.title)"' \
+            >> "${report}" || echo "  - Unavailable to the workflow token" >> "${report}"
+
+          tracked_count="$(git ls-files | wc -l | tr -d ' ')"
+          latest_commit_date="$(git log -1 --format=%cs)"
+          {
+            echo "- Tracked files: ${tracked_count}"
+            echo "- Latest commit date: ${latest_commit_date}"
+            echo "- Review this report for unused workflows, abandoned branches, tiny template copies, and duplicate repositories."
+            echo
+            echo "## Recommended actions"
+            echo
+            echo "1. Triage high and critical security alerts first."
+            echo "2. Resolve or close stale pull requests and dependency updates."
+            echo "3. Confirm whether duplicate files and stale templates are intentional."
+            echo "4. Remove unused workflows, dependencies, secrets, and obsolete deployment targets."
+            echo
+            echo "_This report is advisory. The workflow does not dismiss alerts or modify source code._"
+          } >> "${report}"
+
+          echo "path=${report}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create or update audit issue
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_PATH: ${{ steps.audit.outputs.path }}
+        run: |
+          set -euo pipefail
+          title="Weekly repository audit report"
+          issue_number="$(gh issue list \
+            --state open \
+            --search "in:title \"${title}\"" \
+            --limit 20 \
+            --json number,title \
+            --jq ".[] | select(.title == \"${title}\") | .number" | head -n 1)"
+
+          if [[ -n "${issue_number}" ]]; then
+            gh issue edit "${issue_number}" --body-file "${REPORT_PATH}"
+          else
+            gh issue create --title "${title}" --body-file "${REPORT_PATH}"
+          fi

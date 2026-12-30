@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+# Keep local credentials and 1Password mounts out of Git.
+.env
+.env.*
+!.env.example
+db.sqlite3
+staticfiles/
+coverage/
+htmlcov/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,20 @@
+projects:
+  - name: Codespace-Django
+    environments:
+      - name: Production
+        services:
+          - type: web
+            name: codespace-django
+            runtime: python
+            plan: free
+            autoDeployTrigger: "off"
+            buildCommand: "pip install --require-hashes --only-binary=:all: -r requirements.txt && python manage.py check --deploy"
+            startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --config python:config.gunicorn
+            healthCheckPath: /
+            envVars:
+              - key: DJANGO_ENV
+                value: production
+              - key: DJANGO_SECRET_KEY
+                generateValue: true
+              - key: PYTHON_VERSION
+                value: "3.12.12"
