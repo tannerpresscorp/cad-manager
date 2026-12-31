@@ -23,4 +23,4 @@ jobs:
           "$RUNNER_TEMP/audit/bin/python" -m pip install --require-hashes --only-binary=:all: -r .github/audit/requirements.txt
       - name: Check application and scanner against PyPI advisories
         run: |
-          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --disable-pip --require-hashes -r requirements.txt -r .github/audit/requirements.txt
+          "$RUNNER_TEMP/audit/bin/pip-audit" --strict --disable-pip --require-hashes -r requirements.txt -r requirements-agent.txt -r .github/audit/requirements.txt
