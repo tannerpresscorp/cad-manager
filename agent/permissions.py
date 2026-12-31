@@ -25,15 +25,34 @@ def _is_env_file(path: Path) -> bool:
     return name == ".env" or (name.startswith(".env.") and name != ".env.example")
 
 
+def _path_values(tool_input: dict) -> list[str]:
+    return [
+        str(tool_input[key]) for key in ("file_path", "path") if tool_input.get(key)
+    ]
+
+
 def touches_secrets(tool_input: dict, cwd: str) -> bool:
-    """True if a file tool points at a local .env file, directly or by symlink."""
-    for key in ("file_path", "path"):
-        if value := tool_input.get(key):
-            path = Path(cwd, value)
-            if _is_env_file(path) or _is_env_file(path.resolve()):
-                return True
-    file_filter = str(tool_input.get("glob") or "").lower()
-    return ".env" in file_filter and file_filter != ".env.example"
+    """True if a file tool points at, or searches for, a local .env file."""
+    for value in _path_values(tool_input):
+        path = Path(cwd, value)
+        if _is_env_file(path) or _is_env_file(path.resolve()):
+            return True
+    # Glob searches by `pattern`. Grep narrows files with `glob`.
+    for key in ("pattern", "glob"):
+        selector = str(tool_input.get(key) or "").lower()
+        if ".env" in selector and selector.strip() != ".env.example":
+            return True
+    return False
+
+
+def leaves_repo(tool_input: dict, cwd: str) -> bool:
+    """True if a file or search path resolves outside the repository."""
+    root = Path(cwd).resolve()
+    for value in _path_values(tool_input):
+        resolved = Path(cwd, value).resolve()
+        if resolved != root and root not in resolved.parents:
+            return True
+    return False
 
 
 def _decision(choice: str, reason: str) -> dict:
@@ -51,12 +70,13 @@ async def check_tool(hook_input: Any, tool_use_id: Any, context: Any) -> Any:
     tool = hook_input["tool_name"]
     if tool == TEST_TOOL:
         return {}
-    if tool != "Bash" and touches_secrets(hook_input["tool_input"], hook_input["cwd"]):
+    tool_input, cwd = hook_input["tool_input"], hook_input["cwd"]
+    if tool != "Bash" and touches_secrets(tool_input, cwd):
         return _decision("deny", "Local .env files hold secrets and are off limits.")
-    if tool in READ_TOOLS:
-        # Reads inside the repo are allowed. Reads outside it still ask.
+    if tool in READ_TOOLS and not leaves_repo(tool_input, cwd):
+        # Reads and searches inside the repo are allowed.
         return {}
-    return _decision("ask", "Edits and commands need approval.")
+    return _decision("ask", "Reads outside the repo, edits and commands need approval.")
 
 
 def printable(text: str) -> str:

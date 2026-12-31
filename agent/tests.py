@@ -29,6 +29,16 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await decide("Grep", pattern="x"))
         self.assertIsNone(await decide(TEST_TOOL))
 
+    async def test_reads_outside_the_repo_ask(self):
+        self.assertEqual(await decide("Read", file_path="/etc/hosts"), "ask")
+        self.assertEqual(await decide("Glob", pattern="*", path="/home/me"), "ask")
+        self.assertEqual(await decide("Grep", pattern="x", path="../other"), "ask")
+
+    async def test_glob_and_grep_cannot_select_env_files(self):
+        self.assertEqual(await decide("Glob", pattern="**/.env*"), "deny")
+        self.assertEqual(await decide("Glob", pattern="**/.ENV"), "deny")
+        self.assertEqual(await decide("Grep", pattern="KEY", glob=".env*"), "deny")
+
     async def test_everything_else_asks(self):
         self.assertEqual(await decide("Edit", file_path="/repo/manage.py"), "ask")
         self.assertEqual(await decide("Write", file_path="/repo/new.py"), "ask")
