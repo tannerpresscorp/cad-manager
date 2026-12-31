@@ -69,6 +69,39 @@ def leaves_repo(tool_input: dict, cwd: str) -> bool:
     return False
 
 
+def _inode(path: Path) -> tuple[int, int] | None:
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+def _env_identities(base: Path) -> set[tuple[int, int]]:
+    """Device and inode of every .env file in the repo, so hard links can be spotted."""
+    found = set()
+    for folder, _, filenames in os.walk(base):
+        for name in filenames:
+            path = Path(folder, name)
+            if _is_env_file(path) and (ident := _inode(path)) is not None:
+                found.add(ident)
+    return found
+
+
+def has_env_alias(root: str) -> bool:
+    """True if a file under another name is a hard link or symlink to a .env file."""
+    base = Path(root).resolve()
+    envs = _env_identities(base)
+    if not envs:
+        return False
+    for folder, _, filenames in os.walk(base):
+        for name in filenames:
+            path = Path(folder, name)
+            if not _is_env_file(path) and _inode(path) in envs:
+                return True
+    return False
+
+
 def has_outside_symlink(root: str) -> bool:
     """True if the repo contains a symlink that leads outside it.
 
@@ -97,7 +130,8 @@ def search_is_safe(tool: str, tool_input: dict, cwd: str) -> bool:
     selector = _file_selector(tool, tool_input)
     if _RISKY_SELECTOR.search(selector) or leaves_repo(tool_input, cwd):
         return False
-    return not has_outside_symlink(str(Path(cwd).resolve()))
+    root = str(Path(cwd).resolve())
+    return not (has_outside_symlink(root) or has_env_alias(root))
 
 
 def _decision(choice: str, reason: str) -> dict:
@@ -120,13 +154,23 @@ async def check_tool(hook_input: Any, tool_use_id: Any, context: Any) -> Any:
         )
 
 
+def _is_env_alias_read(tool_input: dict, cwd: str) -> bool:
+    base = Path(cwd).resolve()
+    envs = _env_identities(base)
+    return any(_inode(Path(cwd, value)) in envs for value in _path_values(tool_input))
+
+
 def _check(hook_input: dict) -> Any:
     tool = hook_input["tool_name"]
     if tool == TEST_TOOL:
-        return {}
+        return _decision(
+            "ask", "Running the tests executes project code, so it needs approval."
+        )
     tool_input, cwd = hook_input["tool_input"], hook_input["cwd"]
     if tool != "Bash" and touches_secrets(tool, tool_input, cwd):
         return _decision("deny", "Local .env files hold secrets and are off limits.")
+    if tool == "Read" and _is_env_alias_read(tool_input, cwd):
+        return _decision("deny", "This file is another name for a .env file.")
     if tool == "Read" and not leaves_repo(tool_input, cwd):
         return {}
     if tool in ("Glob", "Grep") and search_is_safe(tool, tool_input, cwd):

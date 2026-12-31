@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,7 +28,7 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await decide("Read", file_path="/repo/manage.py"))
         self.assertIsNone(await decide("Read", file_path="/repo/.env.example"))
         self.assertIsNone(await decide("Grep", pattern="x"))
-        self.assertIsNone(await decide(TEST_TOOL))
+        self.assertEqual(await decide(TEST_TOOL), "ask")
 
     async def test_reads_outside_the_repo_ask(self):
         self.assertEqual(await decide("Read", file_path="/etc/hosts"), "ask")
@@ -100,6 +101,15 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
             Path(outside, "tool").touch()
             Path(repo, "python").symlink_to(Path(outside, "tool"))
             self.assertIsNone(await decide("Glob", cwd=repo, pattern="*"))
+
+    async def test_hard_link_to_env_file_is_denied(self):
+        with tempfile.TemporaryDirectory() as repo:
+            Path(repo, ".env").touch()
+            os.link(Path(repo, ".env"), Path(repo, "notes.txt"))
+            self.assertEqual(
+                await decide("Read", cwd=repo, file_path="notes.txt"), "deny"
+            )
+            self.assertEqual(await decide("Glob", cwd=repo, pattern="*.txt"), "ask")
 
     async def test_symlink_to_env_file_is_denied(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -176,5 +186,5 @@ class RunTestsToolTests(unittest.IsolatedAsyncioTestCase):
 class OptionsTests(unittest.TestCase):
     def test_edit_tools_are_never_preapproved(self):
         options = build_options(None, 1.0)
-        self.assertEqual(options.allowed_tools, [TEST_TOOL])
+        self.assertEqual(options.allowed_tools, [])
         self.assertEqual(options.permission_mode, "default")

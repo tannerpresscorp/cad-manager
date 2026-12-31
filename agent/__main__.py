@@ -20,7 +20,6 @@ from agent.permissions import (
     ASK_FIRST_TOOLS,
     READ_TOOLS,
     SECRET_READ_RULES,
-    TEST_TOOL,
     ask_user,
     check_tool,
     printable,
@@ -54,7 +53,8 @@ def build_options(model: str | None, budget: float) -> ClaudeAgentOptions:
         # `tools` is every built-in tool the agent has.
         # `allowed_tools` is what it may use without asking.
         tools=READ_TOOLS + ASK_FIRST_TOOLS,
-        allowed_tools=[TEST_TOOL],
+        # Tests run project code, so they ask first. Nothing is pre-approved.
+        allowed_tools=[],
         disallowed_tools=SECRET_READ_RULES,
         mcp_servers={"project": project_server()},
         permission_mode="default",

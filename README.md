@@ -115,7 +115,7 @@ The agent does not load `.env` files, so the key must be in the environment.
 | Action | What happens |
 | --- | --- |
 | Read or search files in this repository | Allowed |
-| Run `manage.py check` and `manage.py test` | Allowed |
+| Run `manage.py check` and `manage.py test` | Asks you first |
 | Edit or create a file, or run any command | Asks you first |
 | Open a local `.env` file with a file tool | Blocked |
 
