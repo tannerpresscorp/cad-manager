@@ -78,7 +78,7 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_glob_character_classes_ask(self):
         self.assertEqual(await decide("Glob", pattern="**/[.][e]nv"), "ask")
-        self.assertEqual(await decide("Glob", pattern="**/{.env,x}"), "ask")
+        self.assertEqual(await decide("Glob", pattern="**/{.env,x}"), "deny")
 
     async def test_repo_alias_to_env_file_asks(self):
         with tempfile.TemporaryDirectory() as repo:
