@@ -2,7 +2,6 @@
 
 import asyncio
 import difflib
-import functools
 import os
 import re
 from pathlib import Path
@@ -71,12 +70,12 @@ def leaves_repo(tool_input: dict, cwd: str) -> bool:
 VENV_DIRS = {".venv", "venv"}
 
 
-@functools.cache
 def has_outside_symlink(root: str) -> bool:
     """True if the repo contains a symlink that leads outside it.
 
     Glob can follow such a link to files the hook never checked, so while one
-    exists, every search asks first. Computed once per run.
+    exists, every search asks first. Checked on every search, because an
+    approved command can create a link at any time.
     """
     base = Path(root).resolve()
     for folder, dirnames, filenames in os.walk(base):
