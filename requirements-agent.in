@@ -1,0 +1,4 @@
+# The coding agent's own packages. Production does not install these.
+# Shared packages must match the versions locked for Django.
+-c requirements.txt
+claude-agent-sdk==0.2.205
