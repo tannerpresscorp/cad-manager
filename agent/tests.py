@@ -53,6 +53,19 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await decide("Grep", path=path), "deny")
         self.assertEqual(await decide("Grep", pattern="KEY", glob=".env*"), "deny")
 
+    async def test_broad_search_selectors_ask(self):
+        self.assertEqual(await decide("Glob", pattern="**/.*"), "ask")
+        self.assertEqual(await decide("Glob", pattern="**/*env*"), "ask")
+        self.assertEqual(await decide("Grep", pattern="KEY", glob="**/*env*"), "ask")
+        self.assertEqual(await decide("Glob", pattern="../**/*"), "ask")
+
+    async def test_env_example_is_not_secret(self):
+        self.assertIsNone(await decide("Read", file_path=".env.example"))
+        # Searches that name "env" always ask, even for the example file.
+        self.assertEqual(
+            await decide("Grep", pattern="KEY", glob=".env.example"), "ask"
+        )
+
     async def test_symlink_to_env_file_is_denied(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, ".env").touch()
@@ -98,13 +111,19 @@ class RunTestsToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["is_error"])
         results.assert_awaited_once_with("check")
 
-    async def test_manage_runs_and_hides_the_api_key(self):
-        with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "secret"}):
+    async def test_manage_hides_the_key_and_env_file_setting(self):
+        with patch.dict(
+            "os.environ",
+            {"ANTHROPIC_API_KEY": "secret", "DJANGO_ENV_FILE": "/workspace/.env"},
+        ):
             passed, output = await project_tools.run_manage(
-                "shell", "-c", "import os; print('ANTHROPIC_API_KEY' in os.environ)"
+                "shell",
+                "-c",
+                "import os; print('ANTHROPIC_API_KEY' in os.environ,"
+                " 'DJANGO_ENV_FILE' in os.environ)",
             )
         self.assertTrue(passed, output)
-        self.assertIn("False", output)
+        self.assertIn("False False", output)
 
 
 class OptionsTests(unittest.TestCase):

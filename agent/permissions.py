@@ -2,6 +2,7 @@
 
 import asyncio
 import difflib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -31,18 +32,28 @@ def _path_values(tool_input: dict) -> list[str]:
     ]
 
 
-def touches_secrets(tool_input: dict, cwd: str) -> bool:
-    """True if a file tool points at, or searches for, a local .env file."""
+def _file_selector(tool: str, tool_input: dict) -> str:
+    """The text that picks which files a search reads. Grep's content pattern is not one."""
+    if tool == "Glob":
+        return str(tool_input.get("pattern") or "")
+    if tool == "Grep":
+        return str(tool_input.get("glob") or "")
+    return ""
+
+
+def touches_secrets(tool: str, tool_input: dict, cwd: str) -> bool:
+    """True if a file tool points at a local .env file, directly or by symlink."""
     for value in _path_values(tool_input):
         path = Path(cwd, value)
         if _is_env_file(path) or _is_env_file(path.resolve()):
             return True
-    # Glob searches by `pattern`. Grep narrows files with `glob`.
-    for key in ("pattern", "glob"):
-        selector = str(tool_input.get(key) or "").lower()
-        if ".env" in selector and selector.strip() != ".env.example":
-            return True
-    return False
+    selector = _file_selector(tool, tool_input).lower()
+    return ".env" in selector and selector != ".env.example"
+
+
+# Selectors that could reach dotfiles, names containing "env", or paths
+# outside the repo. These always ask, because the hook can't prove them safe.
+_RISKY_SELECTOR = re.compile(r"(^|[/\\])\.|\.\.|env|^[/~]|\\", re.IGNORECASE)
 
 
 def leaves_repo(tool_input: dict, cwd: str) -> bool:
@@ -53,6 +64,12 @@ def leaves_repo(tool_input: dict, cwd: str) -> bool:
         if resolved != root and root not in resolved.parents:
             return True
     return False
+
+
+def search_is_safe(tool: str, tool_input: dict, cwd: str) -> bool:
+    """Glob and Grep run without asking only for plain selectors inside the repo."""
+    selector = _file_selector(tool, tool_input)
+    return not (_RISKY_SELECTOR.search(selector) or leaves_repo(tool_input, cwd))
 
 
 def _decision(choice: str, reason: str) -> dict:
@@ -71,10 +88,11 @@ async def check_tool(hook_input: Any, tool_use_id: Any, context: Any) -> Any:
     if tool == TEST_TOOL:
         return {}
     tool_input, cwd = hook_input["tool_input"], hook_input["cwd"]
-    if tool != "Bash" and touches_secrets(tool_input, cwd):
+    if tool != "Bash" and touches_secrets(tool, tool_input, cwd):
         return _decision("deny", "Local .env files hold secrets and are off limits.")
-    if tool in READ_TOOLS and not leaves_repo(tool_input, cwd):
-        # Reads and searches inside the repo are allowed.
+    if tool == "Read" and not leaves_repo(tool_input, cwd):
+        return {}
+    if tool in ("Glob", "Grep") and search_is_safe(tool, tool_input, cwd):
         return {}
     return _decision("ask", "Reads outside the repo, edits and commands need approval.")
 

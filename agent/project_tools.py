@@ -13,8 +13,13 @@ MAX_OUTPUT = 20_000
 
 
 async def run_manage(*args: str) -> tuple[bool, str]:
-    # Project code doesn't need the API key, so don't pass it on.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("ANTHROPIC_")}
+    # Project code doesn't need the API key. DJANGO_ENV_FILE would make
+    # settings.py open a local .env file, so drop it too.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("ANTHROPIC_") and k != "DJANGO_ENV_FILE"
+    }
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "manage.py",
