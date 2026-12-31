@@ -76,6 +76,15 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await decide("Glob", cwd=repo, pattern="*"), "ask")
             self.assertEqual(await decide("Grep", cwd=repo, pattern="x"), "ask")
 
+    async def test_file_link_outside_does_not_force_asking(self):
+        with (
+            tempfile.TemporaryDirectory() as outside,
+            tempfile.TemporaryDirectory() as repo,
+        ):
+            Path(outside, "tool").touch()
+            Path(repo, "python").symlink_to(Path(outside, "tool"))
+            self.assertIsNone(await decide("Glob", cwd=repo, pattern="*"))
+
     async def test_symlink_to_env_file_is_denied(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, ".env").touch()

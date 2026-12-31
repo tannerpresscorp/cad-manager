@@ -70,15 +70,16 @@ def leaves_repo(tool_input: dict, cwd: str) -> bool:
 def has_outside_symlink(root: str) -> bool:
     """True if the repo contains a symlink that leads outside it.
 
-    Glob can follow such a link to files the hook never checked, so while one
-    exists, every search asks first. Checked on every search, because an
-    approved command can create a link at any time.
+    Glob can follow a link to a folder and reach files the hook never checked,
+    so while one exists, every search asks first. Links to single files are
+    not checked. Checked on every search, because an approved command can
+    create a link at any time.
     """
     base = Path(root).resolve()
     for folder, dirnames, filenames in os.walk(base):
         for name in dirnames + filenames:
             link = Path(folder, name)
-            if link.is_symlink():
+            if link.is_symlink() and link.is_dir():
                 target = link.resolve()
                 if target != base and base not in target.parents:
                     return True
