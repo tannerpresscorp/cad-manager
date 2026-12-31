@@ -9,17 +9,26 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT_SECONDS = 300
+PASS_THROUGH = {
+    "PATH",
+    "HOME",
+    "USER",
+    "LANG",
+    "LC_ALL",
+    "TERM",
+    "TMPDIR",
+    "VIRTUAL_ENV",
+    "DJANGO_ENV",
+    "DJANGO_DEBUG",
+    "DJANGO_ALLOWED_HOSTS",
+}
 MAX_OUTPUT = 20_000
 
 
 async def run_manage(*args: str) -> tuple[bool, str]:
-    # Project code doesn't need the API key. DJANGO_ENV_FILE would make
-    # settings.py open a local .env file, so drop it too.
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith("ANTHROPIC_") and k != "DJANGO_ENV_FILE"
-    }
+    # Test code runs without approval, so give it only what it needs. Secrets
+    # such as DJANGO_SECRET_KEY, API keys and DJANGO_ENV_FILE stay out.
+    env = {k: v for k, v in os.environ.items() if k in PASS_THROUGH}
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "manage.py",

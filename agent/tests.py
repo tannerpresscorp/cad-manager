@@ -66,6 +66,16 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
             await decide("Grep", pattern="KEY", glob=".env.example"), "ask"
         )
 
+    async def test_search_asks_when_repo_links_outside(self):
+        with (
+            tempfile.TemporaryDirectory() as outside,
+            tempfile.TemporaryDirectory() as repo,
+        ):
+            Path(outside, "secret.txt").touch()
+            Path(repo, "link").symlink_to(outside, target_is_directory=True)
+            self.assertEqual(await decide("Glob", cwd=repo, pattern="*"), "ask")
+            self.assertEqual(await decide("Grep", cwd=repo, pattern="x"), "ask")
+
     async def test_symlink_to_env_file_is_denied(self):
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, ".env").touch()
@@ -124,6 +134,18 @@ class RunTestsToolTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertTrue(passed, output)
         self.assertIn("False False", output)
+
+    async def test_test_run_gets_no_secrets(self):
+        with patch.dict(
+            "os.environ",
+            {"DJANGO_SECRET_KEY": "secret", "DJANGO_ENV_FILE": "/workspace/.env"},
+        ):
+            passed, output = await project_tools.run_manage(
+                "shell", "-c", "import os; print(sorted(os.environ))"
+            )
+        self.assertTrue(passed, output)
+        self.assertNotIn("DJANGO_SECRET_KEY", output)
+        self.assertNotIn("DJANGO_ENV_FILE", output)
 
 
 class OptionsTests(unittest.TestCase):

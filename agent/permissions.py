@@ -2,6 +2,8 @@
 
 import asyncio
 import difflib
+import functools
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -66,10 +68,36 @@ def leaves_repo(tool_input: dict, cwd: str) -> bool:
     return False
 
 
+VENV_DIRS = {".venv", "venv"}
+
+
+@functools.cache
+def has_outside_symlink(root: str) -> bool:
+    """True if the repo contains a symlink that leads outside it.
+
+    Glob can follow such a link to files the hook never checked, so while one
+    exists, every search asks first. Computed once per run.
+    """
+    base = Path(root).resolve()
+    for folder, dirnames, filenames in os.walk(base):
+        # Virtualenvs link to the system Python by design. Skip them.
+        if Path(folder) == base:
+            dirnames[:] = [d for d in dirnames if d not in VENV_DIRS]
+        for name in dirnames + filenames:
+            link = Path(folder, name)
+            if link.is_symlink():
+                target = link.resolve()
+                if target != base and base not in target.parents:
+                    return True
+    return False
+
+
 def search_is_safe(tool: str, tool_input: dict, cwd: str) -> bool:
     """Glob and Grep run without asking only for plain selectors inside the repo."""
     selector = _file_selector(tool, tool_input)
-    return not (_RISKY_SELECTOR.search(selector) or leaves_repo(tool_input, cwd))
+    if _RISKY_SELECTOR.search(selector) or leaves_repo(tool_input, cwd):
+        return False
+    return not has_outside_symlink(str(Path(cwd).resolve()))
 
 
 def _decision(choice: str, reason: str) -> dict:
