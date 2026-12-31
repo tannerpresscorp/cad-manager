@@ -87,6 +87,50 @@ python manage.py check
 python manage.py test
 ```
 
+## Coding agent
+
+`python -m agent` starts a coding agent for this repository, built with the
+[Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview).
+It is a development tool. Render does not install it.
+
+1. Create an API key in the [Claude Console](https://console.anthropic.com/).
+   Use of the key is billed to that account.
+2. Install the agent's packages in the same virtual environment (about 320 MB):
+
+   ```bash
+   python -m pip install --require-hashes --only-binary=:all: -r requirements-agent.txt
+   ```
+
+3. Set the key in your terminal, then start the agent. This prompt keeps the
+   key out of your shell history:
+
+   ```bash
+   read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+   python -m agent                                # chat
+   python -m agent "Add a test for the 404 page"  # one task
+   ```
+
+The agent does not load `.env` files, so the key must be in the environment.
+
+| Action | What happens |
+| --- | --- |
+| Read or search files in this repository | Allowed |
+| Run `manage.py check` and `manage.py test` | Asks you first |
+| Edit or create a file, or run any command | Asks you first |
+| Open a local `.env` file with a file tool | Blocked |
+
+Read each command before you approve it. An approved command has the same
+access to your computer as you do, including `.env` files. The test run
+executes project code, including edits you approved.
+
+A run stops near $5 by default. Change that with `--budget 2`, and choose a
+model with `--model`. Instructions are in `agent/__main__.py`, approval rules
+in `agent/permissions.py`, and custom tools in `agent/project_tools.py`.
+
+To update the SDK, edit `requirements-agent.in` and run the command in the
+header of `requirements-agent.txt`. Do the same after changing
+`requirements.txt`, because the two files share locked versions.
+
 ## Render production
 
 The Blueprint runs the stateless health endpoint under Gunicorn on the
@@ -99,7 +143,7 @@ before adding stateful features. Deploy subsequent releases manually.
 ## Dependency security checks
 
 CI and the weekly audit call the same read-only Python audit workflow.
-It checks the Linux application and scanner locks against PyPI advisories.
+It checks the Linux application, coding agent and scanner locks against PyPI advisories.
 A failed lookup or a known vulnerability fails the scan. Check the job log
 to distinguish these cases. The weekly report links to the run even when
 the scan fails. Scheduled runs use the default branch.
@@ -109,7 +153,7 @@ outside the project and run the following commands from the repository root.
 
 ```bash
 python -m pip install --require-hashes --only-binary=:all: -r .github/audit/requirements.txt
-python -m pip_audit --strict --disable-pip --require-hashes -r requirements.txt -r .github/audit/requirements.txt
+python -m pip_audit --strict --disable-pip --require-hashes -r requirements.txt -r requirements-agent.txt -r .github/audit/requirements.txt
 ```
 
 Update the scanner separately in `.github/audit/requirements.in` and regenerate
