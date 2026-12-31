@@ -76,6 +76,21 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await decide("Glob", cwd=repo, pattern="*"), "ask")
             self.assertEqual(await decide("Grep", cwd=repo, pattern="x"), "ask")
 
+    async def test_glob_character_classes_ask(self):
+        self.assertEqual(await decide("Glob", pattern="**/[.][e]nv"), "ask")
+        self.assertEqual(await decide("Glob", pattern="**/{.env,x}"), "ask")
+
+    async def test_repo_alias_to_env_file_asks(self):
+        with tempfile.TemporaryDirectory() as repo:
+            Path(repo, ".env").touch()
+            Path(repo, "notes.txt").symlink_to(Path(repo, ".env"))
+            self.assertEqual(await decide("Glob", cwd=repo, pattern="*.txt"), "ask")
+
+    async def test_hook_fails_closed(self):
+        with patch("agent.permissions._check", side_effect=RuntimeError("boom")):
+            result = await check_tool({"tool_name": "Read"}, None, None)
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+
     async def test_file_link_outside_does_not_force_asking(self):
         with (
             tempfile.TemporaryDirectory() as outside,

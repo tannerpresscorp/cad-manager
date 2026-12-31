@@ -54,7 +54,7 @@ def touches_secrets(tool: str, tool_input: dict, cwd: str) -> bool:
 
 # Selectors that could reach dotfiles, names containing "env", or paths
 # outside the repo. These always ask, because the hook can't prove them safe.
-_RISKY_SELECTOR = re.compile(r"(^|[/\\])\.|\.\.|env|^[/~]|\\", re.IGNORECASE)
+_RISKY_SELECTOR = re.compile(r"(^|[/\\])\.|\.\.|env|^[/~]|[\\\[\]{}?]", re.IGNORECASE)
 
 
 def leaves_repo(tool_input: dict, cwd: str) -> bool:
@@ -79,10 +79,14 @@ def has_outside_symlink(root: str) -> bool:
     for folder, dirnames, filenames in os.walk(base):
         for name in dirnames + filenames:
             link = Path(folder, name)
-            if link.is_symlink() and link.is_dir():
-                target = link.resolve()
-                if target != base and base not in target.parents:
-                    return True
+            if not link.is_symlink():
+                continue
+            target = link.resolve()
+            if link.is_dir() and target != base and base not in target.parents:
+                return True
+            # An alias to a .env file inside the repo is a secret too.
+            if _is_env_file(target):
+                return True
     return False
 
 
@@ -105,7 +109,16 @@ def _decision(choice: str, reason: str) -> dict:
 
 
 async def check_tool(hook_input: Any, tool_use_id: Any, context: Any) -> Any:
-    """Run before every tool call, including calls Claude Code would auto-approve."""
+    """Run before every tool call. If the check itself fails, the call is denied."""
+    try:
+        return _check(hook_input)
+    except Exception:  # noqa: BLE001 - any failure must block the call
+        return _decision(
+            "deny", "The permission check failed, so this call was blocked."
+        )
+
+
+def _check(hook_input: dict) -> Any:
     tool = hook_input["tool_name"]
     if tool == TEST_TOOL:
         return {}
