@@ -55,8 +55,7 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_broad_search_selectors_ask(self):
         self.assertEqual(await decide("Glob", pattern="**/.*"), "ask")
-        self.assertEqual(await decide("Glob", pattern="**/*env*"), "ask")
-        self.assertEqual(await decide("Grep", pattern="KEY", glob="**/*env*"), "ask")
+        self.assertEqual(await decide("Grep", pattern="KEY", glob="**/*env*"), "deny")
         self.assertEqual(await decide("Glob", pattern="../**/*"), "ask")
 
     async def test_env_example_is_not_secret(self):
@@ -78,6 +77,8 @@ class CheckToolTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_glob_character_classes_ask(self):
         self.assertEqual(await decide("Glob", pattern="**/[.][e]nv"), "ask")
+        self.assertEqual(await decide("Glob", pattern="**/[.]env"), "deny")
+        self.assertEqual(await decide("Glob", pattern="**/*env*"), "deny")
         self.assertEqual(await decide("Glob", pattern="**/{.env,x}"), "deny")
 
     async def test_repo_alias_to_env_file_asks(self):

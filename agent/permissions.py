@@ -49,7 +49,9 @@ def touches_secrets(tool: str, tool_input: dict, cwd: str) -> bool:
         if _is_env_file(path) or _is_env_file(path.resolve()):
             return True
     selector = _file_selector(tool, tool_input).lower()
-    return ".env" in selector and selector != ".env.example"
+    # Any selector that names "env" could match a .env file, even with
+    # brackets or braces standing in for the dot.
+    return "env" in selector and selector != ".env.example"
 
 
 # Selectors that could reach dotfiles, names containing "env", or paths
