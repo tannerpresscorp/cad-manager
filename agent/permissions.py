@@ -67,9 +67,6 @@ def leaves_repo(tool_input: dict, cwd: str) -> bool:
     return False
 
 
-VENV_DIRS = {".venv", "venv"}
-
-
 def has_outside_symlink(root: str) -> bool:
     """True if the repo contains a symlink that leads outside it.
 
@@ -79,9 +76,6 @@ def has_outside_symlink(root: str) -> bool:
     """
     base = Path(root).resolve()
     for folder, dirnames, filenames in os.walk(base):
-        # Virtualenvs link to the system Python by design. Skip them.
-        if Path(folder) == base:
-            dirnames[:] = [d for d in dirnames if d not in VENV_DIRS]
         for name in dirnames + filenames:
             link = Path(folder, name)
             if link.is_symlink():
