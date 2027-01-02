@@ -17,3 +17,7 @@ htmlcov/
 Thumbs.db
 .idea/
 .vscode/
+
+# Revit numbered backups (Project1.0023.rvt) and Dynamo run logs
+*.[0-9][0-9][0-9][0-9].rvt
+scripts/*_log.txt
