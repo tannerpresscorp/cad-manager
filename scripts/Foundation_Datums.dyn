@@ -1,0 +1,144 @@
+{
+  "Uuid": "8c1e4a52-6d3f-4b7a-9e20-3f5a1c7d9b41",
+  "IsCustomNode": false,
+  "Description": "CF Industries Admin Building: creates or updates levels (A200/A300) and grids 1-21 (A120) in the open project, keyed so reruns update rather than duplicate. Source: Scripts/foundation_datums.py.",
+  "Name": "Foundation_Datums",
+  "ElementResolver": {
+    "ResolutionMap": {}
+  },
+  "Inputs": [],
+  "Outputs": [],
+  "Nodes": [
+    {
+      "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
+      "Code": "# CF Industries Admin Building - FOUNDATION DATUMS  (Dynamo PythonNet3, Revit 2027)\n#\n# Source: 2026-12-16_Foundation Design.pdf (35% SD). See source_drawings/drawing_record.md.\n#\n# Creates or updates, in the open project:\n#   LEVELS  from A200 / A300 (finish floor 0 ft = site elevation 14.00 ft).\n#   GRIDS   1-21 from the A120 top dimension string (grid = column centreline).\n#   GRIDS   A-Q from spacings confirmed by Matthew (A120 + markup 251216-SD-1.0).\n#\n# Stable keys: every element this script owns carries a source key in extensible storage\n# (schema CFAdmin_SourceKey). A rerun finds its own elements by key and moves or renames them\n# to match the tables below, so it never duplicates them. Elements without a key are never\n# touched, except one template level at 0 ft that is adopted as Finish Floor (see LEVELS).\n#\n# Units: drawing values are feet-inches, written here as (feet, inches). Revit internal units\n# are decimal feet; ft() converts explicitly.\n#\n# This file is the source. The Python node in Scripts/Foundation_Datums.dyn holds a copy:\n# edit here, then sync the .dyn. It contains no double quotes or backslashes on purpose, so\n# the .dyn copy is this text with newlines escaped.\n#\n# OUT returns the log; lines starting FAIL or WARN need reading. The log is also written to\n# foundation_datums_log.txt in LOG_DIR.\nimport clr\nimport os\nimport traceback\n\nclr.AddReference('System')\nfrom System import Guid, String\n\nclr.AddReference('RevitServices')\nfrom RevitServices.Persistence import DocumentManager\nfrom RevitServices.Transactions import TransactionManager\nclr.AddReference('RevitAPI')\nfrom Autodesk.Revit.DB import (FilteredElementCollector, Level, Grid, Line, XYZ,\n                               ElementTransformUtils)\nfrom Autodesk.Revit.DB.ExtensibleStorage import (Schema, SchemaBuilder, Entity,\n                                                 AccessLevel)\n\ndoc = DocumentManager.Instance.CurrentDBDocument\n\nNL = chr(10)\nLOG_DIR = os.path.join(os.environ.get('USERPROFILE', ''), 'Documents', 'Workspace',\n                       'CAD_Manager', 'Scripts')\n\n# ---- stable-key schema ------------------------------------------------------------------\nSCHEMA_GUID = Guid('5f0c2e7a-3b1d-4c8e-9a6f-2d4b7e1c9a30')\nSCHEMA_NAME = 'CFAdmin_SourceKey'\nFIELD = 'SourceKey'\n\n\ndef ft(feet, inches=0.0):\n    # Feet + inches to Revit internal decimal feet.\n    return float(feet) + float(inches) / 12.0\n\n\n# ---- LEVELS: (key, name, elevation) ------------------------------------------------------\n# Sheet refs: A200 exterior elevations, A300 building sections.\n# T.O. foundation is deliberately absent: no structural sheet gives it (sizes TBD).\nLEVELS = [\n    ('LVL-FF',   '00 - Finish Floor',       ft(0)),    # A200, A300; site 14.00 ft (AS100)\n    ('LVL-TORD', '01 - T.O. Roof Deck',     ft(15)),   # A200, A300\n    ('LVL-TOLP', '02 - T.O. Low Parapet',   ft(17)),   # A200, A300\n    ('LVL-TOP',  '03 - T.O. Parapet',       ft(18)),   # A200\n    ('LVL-TOHP', '04 - T.O. High Parapet',  ft(25)),   # A200\n]\n# A template level at this elevation with no key is adopted (renamed + keyed) as Finish\n# Floor instead of creating a duplicate level at 0 ft.\nADOPT_TEMPLATE_LEVEL_FOR = 'LVL-FF'\n\n# ---- GRIDS 1-21: bay spacings from A120 (top dimension string), grid 1 at x = 0 ----------\nBAYS = [\n    (14, 4), (6, 5), (28, 1), (11, 1.5), (14, 10), (6, 0), (1, 1.5), (12, 4), (9, 11),\n    (9, 9), (6, 1.25), (2, 1), (11, 8), (13, 9), (2, 1), (11, 8), (5, 11), (10, 10),\n    (1, 8), (13, 3.25),\n]\n# A120: 195 ft 10 in overall, less 1 ft 5.25 in each end = 192 ft 11.5 in grid 1 to 21.\nEXPECTED_1_TO_21 = ft(192, 11.5)\n\n# ---- GRIDS A-Q: spacings north to south, as given by Matthew 2027-01-01 from A120 + markup --\n# C-D is 5 ft 7 in as given, not the 5 ft 6.5 in in the A120 text, so A to P is 119 ft 0 in,\n# 0.5 in longer than A120 implies (121 ft 10 in less 1 ft 5.25 in each end). Kept on purpose.\n# Q comes from the markup (251216-SD-1.0) and lies outside the A120 overall depth.\nROWS = [\n    ('A', 'B', 8, 0), ('B', 'C', 11, 10), ('C', 'D', 5, 7), ('D', 'E', 4, 2),\n    ('E', 'F', 4, 10), ('F', 'G', 0, 7), ('G', 'H', 4, 8), ('H', 'I', 14, 1),\n    ('I', 'J', 15, 3), ('J', 'K', 6, 8), ('K', 'L', 3, 1), ('L', 'M', 13, 7),\n    ('M', 'N', 3, 7), ('N', 'O', 13, 1), ('O', 'P', 10, 0), ('P', 'Q', 4, 4),\n]\nEXPECTED_A_TO_P = ft(119, 0)      # as confirmed, 0.5 in over A120\nA120_A_TO_P = ft(118, 11.5)       # what A120 overall implies; logged for the record\n# Grid Q is at y = 0; grid A is north of it. Numbered grids keep their existing length\n# (y -10 ft to 131 ft 10 in), which covers A and Q with overhang.\nY_SOUTH = ft(0)\nY_NORTH = ft(121, 10)\nOVERHANG = ft(10)\n\nlog = []\ncounts = {}\n\n\ndef say(m):\n    log.append(str(m))\n\n\ndef tally(k):\n    counts[k] = counts.get(k, 0) + 1\n\n\ndef fmt(v):\n    # Decimal feet to ft-in text for the log.\n    sign = '-' if v < 0 else ''\n    v = abs(v)\n    f = int(v)\n    i = round((v - f) * 12.0, 3)\n    if i >= 12.0:\n        f, i = f + 1, 0.0\n    return '%s%d ft %g in' % (sign, f, i)\n\n\n# ---- stable keys --------------------------------------------------------------------------\ndef get_schema():\n    s = Schema.Lookup(SCHEMA_GUID)\n    if s is not None:\n        return s\n    b = SchemaBuilder(SCHEMA_GUID)\n    b.SetSchemaName(SCHEMA_NAME)\n    b.SetReadAccessLevel(AccessLevel.Public)\n    b.SetWriteAccessLevel(AccessLevel.Public)\n    b.AddSimpleField(FIELD, String)\n    return b.Finish()\n\n\ndef key_of(elem, schema):\n    ent = elem.GetEntity(schema)\n    if ent is None or not ent.IsValid():\n        return None\n    return ent.Get[String](FIELD)\n\n\ndef set_key(elem, schema, key):\n    ent = Entity(schema)\n    ent.Set[String](FIELD, key)\n    elem.SetEntity(ent)\n\n\ndef keyed(cls, schema):\n    out = {}\n    for e in FilteredElementCollector(doc).OfClass(cls):\n        k = key_of(e, schema)\n        if k:\n            if k in out:\n                say('WARN  duplicate key %s on ids %s and %s' % (k, out[k].Id, e.Id))\n            out[k] = e\n    return out\n\n\ndef set_name(elem, name):\n    if elem.Name == name:\n        return\n    try:\n        elem.Name = name\n    except Exception:\n        say('FAIL  could not name id %s as %s: name probably in use by another element'\n            % (elem.Id, name))\n        tally('failures')\n\n\n# ---- levels -------------------------------------------------------------------------------\ndef step_levels(schema):\n    say('')\n    say('== LEVELS')\n    mine = keyed(Level, schema)\n    for key, name, elev in LEVELS:\n        lv = mine.get(key)\n        if lv is None and key == ADOPT_TEMPLATE_LEVEL_FOR:\n            for cand in FilteredElementCollector(doc).OfClass(Level):\n                if key_of(cand, schema) is None and abs(cand.Elevation - elev) < 1e-6:\n                    lv = cand\n                    say('  adopt  template level %s (id %s) as %s' % (cand.Name, cand.Id, name))\n                    set_key(lv, schema, key)\n                    tally('levels adopted')\n                    break\n        if lv is None:\n            lv = Level.Create(doc, elev)\n            set_key(lv, schema, key)\n            set_name(lv, name)\n            say('  create %-24s %s' % (name, fmt(elev)))\n            tally('levels created')\n            continue\n        changed = []\n        if abs(lv.Elevation - elev) > 1e-6:\n            lv.Elevation = elev\n            changed.append('elevation')\n        if lv.Name != name:\n            set_name(lv, name)\n            changed.append('name')\n        note = (' (' + ', '.join(changed) + ')') if changed else ''\n        say('  %s %-24s %s%s' % ('update' if changed else 'ok    ', name, fmt(elev), note))\n        tally('levels updated' if changed else 'levels unchanged')\n\n    for l in FilteredElementCollector(doc).OfClass(Level):\n        if key_of(l, schema) is None:\n            say('  NOTE  unkeyed level %s at %s left as is; delete it by hand if unused'\n                % (l.Name, fmt(l.Elevation)))\n\n\n# ---- grids --------------------------------------------------------------------------------\ndef grid_xs():\n    xs = [0.0]\n    for f, i in BAYS:\n        xs.append(xs[-1] + ft(f, i))\n    return xs\n\n\ndef step_grids(schema):\n    say('')\n    say('== GRIDS 1-21')\n    xs = grid_xs()\n    total = xs[-1]\n    if abs(total - EXPECTED_1_TO_21) > 1.0 / 192.0:   # 1/16 in\n        say('FAIL  bays sum to %s, A120 gives %s. Nothing placed.'\n            % (fmt(total), fmt(EXPECTED_1_TO_21)))\n        tally('failures')\n        return\n    say('  check  grid 1 to 21 = %s (A120: 192 ft 11.5 in)' % fmt(total))\n\n    mine = keyed(Grid, schema)\n    taken = set(g.Name for g in FilteredElementCollector(doc).OfClass(Grid)\n                if key_of(g, schema) is None)\n    # Lines run south to north so the grid head (end point) sits at the north end, matching\n    # the office standard (bubbles at top). Per-view bubble visibility is set on the sheet.\n    y0, y1 = Y_SOUTH - OVERHANG, Y_NORTH + OVERHANG\n    for n, x in enumerate(xs):\n        name = str(n + 1)\n        key = 'GRID-%s' % name\n        g = mine.get(key)\n        if g is None:\n            if name in taken:\n                say('FAIL  grid %s: an unkeyed grid already uses that name. Rename or delete'\n                    ' it, then rerun.' % name)\n                tally('failures')\n                continue\n            g = Grid.Create(doc, Line.CreateBound(XYZ(x, y0, 0), XYZ(x, y1, 0)))\n            set_key(g, schema, key)\n            set_name(g, name)\n            say('  create grid %-3s x = %s' % (name, fmt(x)))\n            tally('grids created')\n            continue\n        cur_x = g.Curve.GetEndPoint(0).X\n        changed = []\n        if abs(cur_x - x) > 1e-6:\n            ElementTransformUtils.MoveElement(doc, g.Id, XYZ(x - cur_x, 0, 0))\n            changed.append('moved %s' % fmt(x - cur_x))\n        if g.Name != name:\n            set_name(g, name)\n            changed.append('renamed')\n        note = (' (' + ', '.join(changed) + ')') if changed else ''\n        say('  %s grid %-3s x = %s%s' % ('update' if changed else 'ok    ', name, fmt(x), note))\n        tally('grids updated' if changed else 'grids unchanged')\n\n\n\ndef row_ys():\n    # Returns [(name, y)] from A (north) to Q (y = 0).\n    total = sum(ft(f, i) for _a, _b, f, i in ROWS)\n    out = [(ROWS[0][0], total)]\n    y = total\n    for _a, b, f, i in ROWS:\n        y -= ft(f, i)\n        out.append((b, y))\n    return out\n\n\ndef step_rows(schema):\n    say('')\n    say('== GRIDS A-Q')\n    ys = row_ys()\n    by = dict(ys)\n    a_to_p = by['A'] - by['P']\n    if abs(a_to_p - EXPECTED_A_TO_P) > 1.0 / 192.0:\n        say('FAIL  A to P sums to %s, confirmed value is %s. Nothing placed.'\n            % (fmt(a_to_p), fmt(EXPECTED_A_TO_P)))\n        tally('failures')\n        return\n    say('  check  grid A to P = %s (confirmed; A120 implies %s)'\n        % (fmt(a_to_p), fmt(A120_A_TO_P)))\n    say('  check  grid P to Q = %s (markup only)' % fmt(by['P'] - by['Q']))\n\n    x_east = grid_xs()[-1]\n    mine = keyed(Grid, schema)\n    taken = set(g.Name for g in FilteredElementCollector(doc).OfClass(Grid)\n                if key_of(g, schema) is None)\n    # Lines run west to east so the grid head (end point) sits at the east end, matching\n    # the office standard (bubbles at right).\n    x0, x1 = -OVERHANG, x_east + OVERHANG\n    for name, y in ys:\n        key = 'GRID-%s' % name\n        g = mine.get(key)\n        if g is None:\n            if name in taken:\n                say('FAIL  grid %s: an unkeyed grid already uses that name. Rename or delete'\n                    ' it, then rerun.' % name)\n                tally('failures')\n                continue\n            g = Grid.Create(doc, Line.CreateBound(XYZ(x0, y, 0), XYZ(x1, y, 0)))\n            set_key(g, schema, key)\n            set_name(g, name)\n            say('  create grid %-3s y = %s' % (name, fmt(y)))\n            tally('grids created')\n            continue\n        cur_y = g.Curve.GetEndPoint(0).Y\n        changed = []\n        if abs(cur_y - y) > 1e-6:\n            ElementTransformUtils.MoveElement(doc, g.Id, XYZ(0, y - cur_y, 0))\n            changed.append('moved %s' % fmt(y - cur_y))\n        if g.Name != name:\n            set_name(g, name)\n            changed.append('renamed')\n        note = (' (' + ', '.join(changed) + ')') if changed else ''\n        say('  %s grid %-3s y = %s%s' % ('update' if changed else 'ok    ', name, fmt(y), note))\n        tally('grids updated' if changed else 'grids unchanged')\n\n\n# ---- run ----------------------------------------------------------------------------------\ndef run():\n    if doc.IsFamilyDocument:\n        say('ABORT a family document is open. Open the project first.')\n        return\n    say('PROJECT: %s' % doc.Title)\n    schema = get_schema()\n    for name, fn in (('levels', step_levels), ('grids', step_grids), ('rows', step_rows)):\n        try:\n            fn(schema)\n        except Exception:\n            say('FAIL %s:' % name)\n            say(traceback.format_exc())\n            tally('failures')\n    say('')\n    summary = ', '.join('%s %d' % (k, v) for k, v in sorted(counts.items()))\n    say('SUMMARY: ' + (summary or 'nothing to do'))\n\n\ntry:\n    TransactionManager.Instance.EnsureInTransaction(doc)\n    run()\n    TransactionManager.Instance.TransactionTaskDone()\nexcept Exception:\n    say('FAIL transaction:')\n    say(traceback.format_exc())\n    try:\n        TransactionManager.Instance.ForceCloseTransaction()\n    except Exception:\n        pass\n\ntry:\n    with open(os.path.join(LOG_DIR, 'foundation_datums_log.txt'), 'w') as fh:\n        fh.write(NL.join(log))\nexcept Exception as exc:\n    say('WARN could not write log file: %s' % exc)\n\nOUT = NL.join(log)\n",
+      "Engine": "PythonNet3",
+      "VariableInputPorts": true,
+      "Id": "3a7e5c19b2d84f6a9c0e1b2d3f4a5c6e",
+      "NodeType": "PythonScriptNode",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "4b8f6d2ac3e95a7b0d1f2c3e4a5b6d7f",
+          "Name": "OUT",
+          "Description": "Result of the python script",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Runs an embedded Python script."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Watch, CoreNodeModels",
+      "WatchWidth": 420.0,
+      "WatchHeight": 300.0,
+      "Id": "5c9a7e3bd4fa6b8c1e2a3d4f5b6c7e8a",
+      "NodeType": "ExtensionNode",
+      "Inputs": [
+        {
+          "Id": "6dab8f4ce50b7c9d2f3b4e5a6c7d8f9b",
+          "Name": "",
+          "Description": "Node to evaluate.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "7ebc9a5df61c8dae3a4c5f6b7d8e9a0c",
+          "Name": "",
+          "Description": "Watch contents.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Visualizes a node's output"
+    }
+  ],
+  "Connectors": [
+    {
+      "Start": "4b8f6d2ac3e95a7b0d1f2c3e4a5b6d7f",
+      "End": "6dab8f4ce50b7c9d2f3b4e5a6c7d8f9b",
+      "Id": "8fcdab6e072d9ebf4b5d6a7c8e9fab1d",
+      "IsHidden": "False"
+    }
+  ],
+  "Dependencies": [],
+  "NodeLibraryDependencies": [],
+  "EnableLegacyPolyCurveBehavior": true,
+  "Thumbnail": "",
+  "GraphDocumentationURL": null,
+  "ExtensionWorkspaceData": [
+    {
+      "ExtensionGuid": "28992e1d-abb9-417f-8b1b-05e053bee670",
+      "Name": "Properties",
+      "Version": "4.2",
+      "Data": {}
+    }
+  ],
+  "Author": "",
+  "Linting": {
+    "activeLinter": "None",
+    "activeLinterId": "7b75fb44-43fd-4631-a878-29f4d5d8399a",
+    "warningCount": 0,
+    "errorCount": 0
+  },
+  "Bindings": [],
+  "View": {
+    "Dynamo": {
+      "ScaleFactor": 1.0,
+      "HasRunWithoutCrash": false,
+      "IsVisibleInDynamoLibrary": true,
+      "Version": "4.2.2.6377",
+      "RunType": "Manual",
+      "RunPeriod": "1000"
+    },
+    "Camera": {
+      "Name": "_Background Preview",
+      "EyeX": -17.0,
+      "EyeY": 24.0,
+      "EyeZ": 50.0,
+      "LookX": 12.0,
+      "LookY": -13.0,
+      "LookZ": -58.0,
+      "UpX": 0.0,
+      "UpY": 1.0,
+      "UpZ": 0.0
+    },
+    "ConnectorPins": [],
+    "NodeViews": [
+      {
+        "Id": "3a7e5c19b2d84f6a9c0e1b2d3f4a5c6e",
+        "Name": "Foundation Datums (levels + grids 1-21)",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 25.0,
+        "Y": 59.0
+      },
+      {
+        "Id": "5c9a7e3bd4fa6b8c1e2a3d4f5b6c7e8a",
+        "Name": "Log",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 320.0,
+        "Y": 59.0
+      }
+    ],
+    "Annotations": [],
+    "X": 0.0,
+    "Y": 0.0,
+    "Zoom": 1.0
+  }
+}

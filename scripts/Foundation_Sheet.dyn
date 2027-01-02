@@ -1,0 +1,144 @@
+{
+  "Uuid": "6a8c0e2f-4b1d-4f7a-9c3e-5b7d9f1a3c58",
+  "IsCustomNode": false,
+  "Description": "CF Industries Admin Building: creates or updates the FOUNDATION PLAN view and sheet S100 to the office foundation-plan standard. Run Foundation_Datums.dyn and Foundation_Build.dyn first. Source: Scripts/foundation_sheet.py.",
+  "Name": "Foundation_Sheet",
+  "ElementResolver": {
+    "ResolutionMap": {}
+  },
+  "Inputs": [],
+  "Outputs": [],
+  "Nodes": [
+    {
+      "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
+      "Code": "# CF Industries Admin Building - FOUNDATION PLAN SHEET  (Dynamo PythonNet3, Revit 2027)\n#\n# Creates or updates the foundation plan view and its sheet, to the office foundation-plan\n# standard (rules/revit-foundation-plans.md):\n#   - structural plan on 00 - Finish Floor, 1/8 in = 1 ft, looking down to 2 ft below FF\n#   - foundation edges (slab, edge beam, grade beams) as light dashed lines, no colour fill;\n#     the slab is a structural floor, so the Floors category gets the same style\n#   - grid bubbles at the top and right only\n#   - two dimension strings at the left and at the bottom: grid spacing, then overall\n#   - sheet S100 FOUNDATION PLAN on the E1 30 x 42 Horizontal title block, view number 1,\n#     title at the lower left, north arrow after the title (if a north arrow family exists)\n#   - sizes stay TBD in the model until the structural engineer gives them\n#\n# Needs Foundation_Datums.dyn and Foundation_Build.dyn to have run first.\n#\n# Stable keys (schema CFAdmin_SourceKey): VIEW-FDN, SHEET-FDN, NA-FDN. Dimensions are\n# recreated on every run (they are deleted by key DIM-* first), so a rerun never stacks them.\n#\n# This file is the source. Scripts/Foundation_Sheet.dyn holds a copy: edit here, then sync.\n# No double quotes or backslashes, on purpose.\n#\n# OUT returns the log; read FAIL and WARN lines. Also written to foundation_sheet_log.txt.\nimport clr\nimport os\nimport traceback\n\nclr.AddReference('System')\nfrom System import Guid, String\n\nclr.AddReference('RevitServices')\nfrom RevitServices.Persistence import DocumentManager\nfrom RevitServices.Transactions import TransactionManager\nclr.AddReference('RevitAPI')\nfrom Autodesk.Revit.DB import (FilteredElementCollector, Level, Grid, Line, XYZ, ViewPlan,\n                               ViewFamilyType, ViewFamily, ViewSheet, Viewport, FamilySymbol,\n                               BuiltInCategory, BuiltInParameter, ElementId, Reference,\n                               ReferenceArray, Dimension, DatumEnds, PlanViewPlane,\n                               OverrideGraphicSettings, Color, LinePatternElement, ViewDetailLevel,\n                               ViewDiscipline, Category, BoundingBoxXYZ, View)\nfrom Autodesk.Revit.DB.ExtensibleStorage import (Schema, SchemaBuilder, Entity,\n                                                 AccessLevel)\n\ndoc = DocumentManager.Instance.CurrentDBDocument\n\nNL = chr(10)\nLOG_DIR = os.path.join(os.environ.get('USERPROFILE', ''), 'Documents', 'Workspace',\n                       'CAD_Manager', 'Scripts')\n\nSCHEMA_GUID = Guid('5f0c2e7a-3b1d-4c8e-9a6f-2d4b7e1c9a30')\nSCHEMA_NAME = 'CFAdmin_SourceKey'\nFIELD = 'SourceKey'\n\n# ---- inputs -------------------------------------------------------------------------------\nLEVEL_KEY = 'LVL-FF'\nVIEW_NAME = 'FOUNDATION PLAN'\nVIEW_SCALE = 96                      # 1/8 in = 1 ft\nVIEW_DEPTH = -2.0                    # ft below FF: beams are 1 ft 6 in deep\nSHEET_NUMBER = 'S100'\nSHEET_NAME = 'FOUNDATION PLAN'\nTITLE_BLOCK = 'E1 30 x 42 Horizontal'\nDETAIL_NUMBER = '1'\n# Viewport centre on the sheet, in feet (30 x 42 sheet, title strip on the right).\nVP_CENTRE = XYZ(1.65, 1.30, 0)\nLABEL_LINE = 0.35                    # ft on the sheet: length of the view-title line\nCROP_MARGIN = 40.0                   # ft around the slab, room for dimensions and bubbles\nDIM_GAP_1 = 14.0                     # ft outside the slab: grid-spacing string\nDIM_GAP_2 = 20.0                     # ft outside the slab: overall string\nEDGE_GREY = Color(128, 128, 128)\nDASH_NAMES = ['Dash', 'Hidden', 'Dashed']\n\nlog = []\ncounts = {}\n\n\ndef say(m):\n    log.append(str(m))\n\n\ndef tally(k):\n    counts[k] = counts.get(k, 0) + 1\n\n\n# ---- stable keys --------------------------------------------------------------------------\ndef get_schema():\n    s = Schema.Lookup(SCHEMA_GUID)\n    if s is not None:\n        return s\n    b = SchemaBuilder(SCHEMA_GUID)\n    b.SetSchemaName(SCHEMA_NAME)\n    b.SetReadAccessLevel(AccessLevel.Public)\n    b.SetWriteAccessLevel(AccessLevel.Public)\n    b.AddSimpleField(FIELD, String)\n    return b.Finish()\n\n\ndef key_of(elem, schema):\n    ent = elem.GetEntity(schema)\n    if ent is None or not ent.IsValid():\n        return None\n    return ent.Get[String](FIELD)\n\n\ndef set_key(elem, schema, key):\n    ent = Entity(schema)\n    ent.Set[String](FIELD, key)\n    elem.SetEntity(ent)\n\n\ndef keyed_in(collector, schema):\n    out = {}\n    for e in collector:\n        k = key_of(e, schema)\n        if k:\n            out[k] = e\n    return out\n\n\n# ---- view ---------------------------------------------------------------------------------\ndef plan_view(schema, level):\n    views = keyed_in(FilteredElementCollector(doc).OfClass(ViewPlan), schema)\n    v = views.get('VIEW-FDN')\n    if v is None:\n        vft = None\n        for t in FilteredElementCollector(doc).OfClass(ViewFamilyType):\n            if t.ViewFamily == ViewFamily.StructuralPlan:\n                vft = t\n                break\n        if vft is None:\n            say('FAIL  no structural plan view type in the project')\n            tally('failures')\n            return None\n        v = ViewPlan.Create(doc, vft.Id, level.Id)\n        set_key(v, schema, 'VIEW-FDN')\n        say('  create view %s' % VIEW_NAME)\n        tally('views created')\n    else:\n        say('  ok     view %s (id %s)' % (VIEW_NAME, v.Id))\n    if v.Name != VIEW_NAME:\n        try:\n            v.Name = VIEW_NAME\n        except Exception:\n            say('WARN  view name %s is taken by another view; kept %s' % (VIEW_NAME, v.Name))\n    v.ViewTemplateId = ElementId.InvalidElementId\n    v.Scale = VIEW_SCALE\n    v.DetailLevel = ViewDetailLevel.Medium\n    try:\n        v.Discipline = ViewDiscipline.Structural\n    except Exception:\n        pass\n    pvr = v.GetViewRange()\n    pvr.SetLevelId(PlanViewPlane.BottomClipPlane, level.Id)\n    pvr.SetLevelId(PlanViewPlane.ViewDepthPlane, level.Id)\n    pvr.SetOffset(PlanViewPlane.BottomClipPlane, VIEW_DEPTH)\n    pvr.SetOffset(PlanViewPlane.ViewDepthPlane, VIEW_DEPTH)\n    v.SetViewRange(pvr)\n    return v\n\n\ndef dash_pattern_id():\n    for lp in FilteredElementCollector(doc).OfClass(LinePatternElement):\n        for n in DASH_NAMES:\n            if lp.Name.lower() == n.lower():\n                return lp.Id\n    for lp in FilteredElementCollector(doc).OfClass(LinePatternElement):\n        if 'dash' in lp.Name.lower() or 'hidden' in lp.Name.lower():\n            return lp.Id\n    return None\n\n\ndef style_view(v):\n    dash = dash_pattern_id()\n    if dash is None:\n        say('WARN  no dashed line pattern found; foundation edges stay solid')\n    ogs = OverrideGraphicSettings()\n    ogs.SetProjectionLineColor(EDGE_GREY)\n    ogs.SetCutLineColor(EDGE_GREY)\n    ogs.SetProjectionLineWeight(1)\n    ogs.SetCutLineWeight(1)\n    if dash is not None:\n        ogs.SetProjectionLinePatternId(dash)\n        ogs.SetCutLinePatternId(dash)\n    ogs.SetSurfaceTransparency(100)\n    ogs.SetSurfaceForegroundPatternVisible(False)\n    ogs.SetCutForegroundPatternVisible(False)\n    # The slab is a structural floor (Matthew 2027-01-01), so Floors is styled, not hidden.\n    for bic in (BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_StructuralFraming,\n                BuiltInCategory.OST_Floors):\n        v.SetCategoryOverrides(ElementId(bic), ogs)\n    say('  style  foundation, framing and slab: light grey dashed, no fill')\n    # Nothing but foundations, grids and annotation on this plan.\n    hide = (BuiltInCategory.OST_Furniture, BuiltInCategory.OST_Rooms,\n            BuiltInCategory.OST_RoomTags, BuiltInCategory.OST_SpecialityEquipment,\n            BuiltInCategory.OST_MechanicalEquipment)\n    for bic in hide:\n        cid = ElementId(bic)\n        try:\n            if v.CanCategoryBeHidden(cid):\n                v.SetCategoryHidden(cid, True)\n        except Exception:\n            pass\n\n\ndef set_crop(v, box):\n    bb = BoundingBoxXYZ()\n    bb.Min = XYZ(box[0] - CROP_MARGIN, box[1] - CROP_MARGIN, -10)\n    bb.Max = XYZ(box[2] + CROP_MARGIN, box[3] + CROP_MARGIN, 10)\n    v.CropBox = bb\n    v.CropBoxActive = True\n    v.CropBoxVisible = False\n    try:\n        v.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE).Set(0)\n    except Exception:\n        pass\n\n\n# ---- grids, bubbles, dimensions -----------------------------------------------------------\ndef my_grids(schema):\n    num, let = [], []\n    for g in FilteredElementCollector(doc).OfClass(Grid):\n        k = key_of(g, schema)\n        if not k or not k.startswith('GRID-'):\n            continue\n        p0, p1 = g.Curve.GetEndPoint(0), g.Curve.GetEndPoint(1)\n        if abs(p0.X - p1.X) < 1e-6:\n            num.append((p0.X, g))\n        else:\n            let.append((p0.Y, g))\n    num.sort(key=lambda t: t[0])\n    let.sort(key=lambda t: t[0])\n    return num, let\n\n\ndef bubbles(v, num, let):\n    # Pick the top (numbered) or right (lettered) end from the geometry: grids made before\n    # the datums script fixed their direction still run north-to-south / east-to-west.\n    flipped = 0\n    for vertical, items in ((True, num), (False, let)):\n        for _c, g in items:\n            p0, p1 = g.Curve.GetEndPoint(0), g.Curve.GetEndPoint(1)\n            end1_wins = (p1.Y > p0.Y) if vertical else (p1.X > p0.X)\n            show, hide = ((DatumEnds.End1, DatumEnds.End0) if end1_wins\n                          else (DatumEnds.End0, DatumEnds.End1))\n            if not end1_wins:\n                flipped += 1\n            try:\n                g.ShowBubbleInView(show, v)\n                g.HideBubbleInView(hide, v)\n            except Exception:\n                say('WARN  could not set bubbles on grid %s' % g.Name)\n    say('  grids  bubbles top and right on %d grids (%d drawn reversed)'\n        % (len(num) + len(let), flipped))\n\n\ndef dims(schema, v, num, let, box):\n    for d in FilteredElementCollector(doc, v.Id).OfClass(Dimension):\n        k = key_of(d, schema)\n        if k and k.startswith('DIM-'):\n            doc.Delete(d.Id)\n    xmin, ymin, xmax, ymax = box\n\n    def string(key, grids, line):\n        ra = ReferenceArray()\n        for _c, g in grids:\n            ra.Append(Reference(g))\n        d = doc.Create.NewDimension(v, line, ra)\n        set_key(d, schema, key)\n        tally('dimensions created')\n\n    yb1, yb2 = ymin - DIM_GAP_1, ymin - DIM_GAP_2\n    xl1, xl2 = xmin - DIM_GAP_1, xmin - DIM_GAP_2\n    string('DIM-BOTTOM-GRID', num, Line.CreateBound(XYZ(xmin, yb1, 0), XYZ(xmax, yb1, 0)))\n    string('DIM-BOTTOM-OVERALL', [num[0], num[-1]],\n           Line.CreateBound(XYZ(xmin, yb2, 0), XYZ(xmax, yb2, 0)))\n    string('DIM-LEFT-GRID', let, Line.CreateBound(XYZ(xl1, ymin, 0), XYZ(xl1, ymax, 0)))\n    string('DIM-LEFT-OVERALL', [let[0], let[-1]],\n           Line.CreateBound(XYZ(xl2, ymin, 0), XYZ(xl2, ymax, 0)))\n    say('  dims   grid spacing + overall, left and bottom')\n\n\n# ---- sheet --------------------------------------------------------------------------------\ndef title_block_type():\n    for s in FilteredElementCollector(doc).OfCategory(\n            BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType():\n        if s.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() == TITLE_BLOCK:\n            return s\n    return None\n\n\ndef sheet(schema):\n    sheets = keyed_in(FilteredElementCollector(doc).OfClass(ViewSheet), schema)\n    sh = sheets.get('SHEET-FDN')\n    if sh is None:\n        tb = title_block_type()\n        if tb is None:\n            say('FAIL  title block %s not found' % TITLE_BLOCK)\n            tally('failures')\n            return None\n        sh = ViewSheet.Create(doc, tb.Id)\n        set_key(sh, schema, 'SHEET-FDN')\n        try:\n            sh.SheetNumber = SHEET_NUMBER\n        except Exception:\n            say('WARN  sheet number %s is taken; kept %s' % (SHEET_NUMBER, sh.SheetNumber))\n        say('  create sheet %s %s' % (sh.SheetNumber, SHEET_NAME))\n        tally('sheets created')\n    else:\n        say('  ok     sheet %s' % sh.SheetNumber)\n    sh.Name = SHEET_NAME\n    return sh\n\n\ndef place(sh, v):\n    vp = None\n    for vid in sh.GetAllViewports():\n        cand = doc.GetElement(vid)\n        if cand.ViewId == v.Id:\n            vp = cand\n    if vp is None:\n        if not Viewport.CanAddViewToSheet(doc, sh.Id, v.Id):\n            say('FAIL  %s is already on another sheet; remove it there, then rerun' % VIEW_NAME)\n            tally('failures')\n            return None\n        vp = Viewport.Create(doc, sh.Id, v.Id, VP_CENTRE)\n        say('  place  %s on %s' % (VIEW_NAME, sh.SheetNumber))\n        tally('viewports created')\n    else:\n        vp.SetBoxCenter(VP_CENTRE)\n    p = vp.get_Parameter(BuiltInParameter.VIEWPORT_DETAIL_NUMBER)\n    if p is not None and not p.IsReadOnly and p.AsString() != DETAIL_NUMBER:\n        p.Set(DETAIL_NUMBER)\n    try:\n        vp.LabelLineLength = LABEL_LINE\n    except Exception:\n        say('WARN  could not shorten the view-title line')\n    return vp\n\n\ndef north_arrow(schema, sh, vp):\n    sym = None\n    for s in FilteredElementCollector(doc).OfCategory(\n            BuiltInCategory.OST_GenericAnnotation).WhereElementIsElementType():\n        if 'north' in s.FamilyName.lower():\n            sym = s\n            break\n    if sym is None:\n        say('WARN  no north arrow annotation family loaded; place one by hand after the title')\n        return\n    # Just right of the view title, at its mid-height.\n    lab = vp.GetLabelOutline()\n    pt = XYZ(lab.MaximumPoint.X + 0.12,\n             (lab.MinimumPoint.Y + lab.MaximumPoint.Y) / 2.0, 0)\n    for fi in FilteredElementCollector(doc, sh.Id).WhereElementIsNotElementType():\n        if key_of(fi, schema) == 'NA-FDN':\n            fi.Location.Move(pt.Subtract(fi.Location.Point))\n            say('  ok     north arrow moved after the title')\n            return\n    if not sym.IsActive:\n        sym.Activate()\n    fi = doc.Create.NewFamilyInstance(pt, sym, sh)\n    set_key(fi, schema, 'NA-FDN')\n    say('  place  north arrow %s' % sym.FamilyName)\n    tally('north arrows placed')\n\n\n# ---- run ----------------------------------------------------------------------------------\ndef build(schema):\n    level = keyed_in(FilteredElementCollector(doc).OfClass(Level), schema).get(LEVEL_KEY)\n    if level is None:\n        say('FAIL  level %s not found. Run Foundation_Datums.dyn first.' % LEVEL_KEY)\n        tally('failures')\n        return\n    num, let = my_grids(schema)\n    if len(num) < 2 or len(let) < 2:\n        say('FAIL  grids missing. Run Foundation_Datums.dyn first.')\n        tally('failures')\n        return\n    # Extent of every foundation element in plan, keyed or drawn by hand: the slab may be\n    # gone and beams edited by hand (Matthew 2027-01-01), so the model is the source here.\n    box = None\n    for bic in (BuiltInCategory.OST_StructuralFoundation, BuiltInCategory.OST_StructuralFraming,\n                BuiltInCategory.OST_Floors):\n        for e in FilteredElementCollector(doc).OfCategory(bic).WhereElementIsNotElementType():\n            bb = e.get_BoundingBox(None)\n            if bb is None:\n                continue\n            if box is None:\n                box = [bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y]\n            else:\n                box = [min(box[0], bb.Min.X), min(box[1], bb.Min.Y),\n                       max(box[2], bb.Max.X), max(box[3], bb.Max.Y)]\n    if box is None:\n        say('FAIL  no foundation or beam elements found. Run Foundation_Build.dyn first.')\n        tally('failures')\n        return\n    say('  extent %s x %s (all foundations and beams)' % (round(box[2] - box[0], 2),\n                                                           round(box[3] - box[1], 2)))\n\n    say('')\n    say('== VIEW')\n    v = plan_view(schema, level)\n    if v is None:\n        return\n    style_view(v)\n    set_crop(v, box)\n    bubbles(v, num, let)\n    doc.Regenerate()\n    dims(schema, v, num, let, box)\n\n    say('')\n    say('== SHEET')\n    sh = sheet(schema)\n    if sh is None:\n        return\n    vp = place(sh, v)\n    if vp is None:\n        return\n    doc.Regenerate()\n    north_arrow(schema, sh, vp)\n\n\ndef run():\n    if doc.IsFamilyDocument:\n        say('ABORT a family document is open. Open the project first.')\n        return\n    say('PROJECT: %s' % doc.Title)\n    try:\n        build(get_schema())\n    except Exception:\n        say('FAIL build:')\n        say(traceback.format_exc())\n        tally('failures')\n    say('')\n    summary = ', '.join('%s %d' % (k, v) for k, v in sorted(counts.items()))\n    say('SUMMARY: ' + (summary or 'nothing to do'))\n\n\ntry:\n    TransactionManager.Instance.EnsureInTransaction(doc)\n    run()\n    TransactionManager.Instance.TransactionTaskDone()\nexcept Exception:\n    say('FAIL transaction:')\n    say(traceback.format_exc())\n    try:\n        TransactionManager.Instance.ForceCloseTransaction()\n    except Exception:\n        pass\n\ntry:\n    with open(os.path.join(LOG_DIR, 'foundation_sheet_log.txt'), 'w') as fh:\n        fh.write(NL.join(log))\nexcept Exception as exc:\n    say('WARN could not write log file: %s' % exc)\n\nOUT = NL.join(log)\n",
+      "Engine": "PythonNet3",
+      "VariableInputPorts": true,
+      "Id": "5a7c9e1b3d6f4a8c0e2b4d6f8a1c3e5b",
+      "NodeType": "PythonScriptNode",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "6b8d0f2c4e7a5b9d1f3c5e7a9b2d4f6c",
+          "Name": "OUT",
+          "Description": "Result of the python script",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Runs an embedded Python script."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Watch, CoreNodeModels",
+      "WatchWidth": 420.0,
+      "WatchHeight": 300.0,
+      "Id": "7c9e1a3d5f8b6c0e2a4d6f8b0c3e5a7d",
+      "NodeType": "ExtensionNode",
+      "Inputs": [
+        {
+          "Id": "8d0f2b4e6a9c7d1f3b5e7a9c1d4f6b8e",
+          "Name": "",
+          "Description": "Node to evaluate.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "9e1a3c5f7b0d8e2a4c6f8b0d2e5a7c9f",
+          "Name": "",
+          "Description": "Watch contents.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Visualizes a node's output"
+    }
+  ],
+  "Connectors": [
+    {
+      "Start": "6b8d0f2c4e7a5b9d1f3c5e7a9b2d4f6c",
+      "End": "8d0f2b4e6a9c7d1f3b5e7a9c1d4f6b8e",
+      "Id": "0f2b4d6a8c1e9f3b5d7a9c1e3f6b8d0a",
+      "IsHidden": "False"
+    }
+  ],
+  "Dependencies": [],
+  "NodeLibraryDependencies": [],
+  "EnableLegacyPolyCurveBehavior": true,
+  "Thumbnail": "",
+  "GraphDocumentationURL": null,
+  "ExtensionWorkspaceData": [
+    {
+      "ExtensionGuid": "28992e1d-abb9-417f-8b1b-05e053bee670",
+      "Name": "Properties",
+      "Version": "4.2",
+      "Data": {}
+    }
+  ],
+  "Author": "",
+  "Linting": {
+    "activeLinter": "None",
+    "activeLinterId": "7b75fb44-43fd-4631-a878-29f4d5d8399a",
+    "warningCount": 0,
+    "errorCount": 0
+  },
+  "Bindings": [],
+  "View": {
+    "Dynamo": {
+      "ScaleFactor": 1.0,
+      "HasRunWithoutCrash": false,
+      "IsVisibleInDynamoLibrary": true,
+      "Version": "4.2.2.6377",
+      "RunType": "Manual",
+      "RunPeriod": "1000"
+    },
+    "Camera": {
+      "Name": "_Background Preview",
+      "EyeX": -17.0,
+      "EyeY": 24.0,
+      "EyeZ": 50.0,
+      "LookX": 12.0,
+      "LookY": -13.0,
+      "LookZ": -58.0,
+      "UpX": 0.0,
+      "UpY": 1.0,
+      "UpZ": 0.0
+    },
+    "ConnectorPins": [],
+    "NodeViews": [
+      {
+        "Id": "5a7c9e1b3d6f4a8c0e2b4d6f8a1c3e5b",
+        "Name": "Foundation Sheet (view + S100)",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 25.0,
+        "Y": 59.0
+      },
+      {
+        "Id": "7c9e1a3d5f8b6c0e2a4d6f8b0c3e5a7d",
+        "Name": "Log",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 420.0,
+        "Y": 59.0
+      }
+    ],
+    "Annotations": [],
+    "X": 0.0,
+    "Y": 0.0,
+    "Zoom": 1.0
+  }
+}

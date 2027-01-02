@@ -1,0 +1,144 @@
+{
+  "Uuid": "2d6b9f40-7a1c-4e58-b3d2-9c4e6a8f1b27",
+  "IsCustomNode": false,
+  "Description": "CF Industries Admin Building: creates or updates the 6 in foundation slab, the detail A edge beam and detail B grade beams on every grid line, keyed so reruns update rather than duplicate. Run Foundation_Datums.dyn first. Source: Scripts/foundation_build.py.",
+  "Name": "Foundation_Build",
+  "ElementResolver": {
+    "ResolutionMap": {}
+  },
+  "Inputs": [],
+  "Outputs": [],
+  "Nodes": [
+    {
+      "ConcreteType": "PythonNodeModels.PythonNode, PythonNodeModels",
+      "Code": "# CF Industries Admin Building - FOUNDATION BUILD  (Dynamo PythonNet3, Revit 2027)\n#\n# Creates or updates, in the open project, on level 00 - Finish Floor (top of slab 0 ft):\n#   SLAB         structural foundation slab, 6 in thick (Matthew 2027-01-01), top at 0 ft.\n#   EDGE BEAM    detail A, 1 ft 6 in x 1 ft 6 in, outer face flush with the slab edge.\n#   GRADE BEAMS  detail B, 1 ft 6 in x 1 ft 6 in, on every grid line inside the outline\n#                (Matthew 2027-01-01, overriding the markup note to remove interior beams).\n# Piles and pile caps are not drawn (Matthew 2027-01-01).\n# The model has since been edited by hand; see REBUILD and model_is_hand_edited below.\n#\n# Needs Foundation_Datums.dyn to have run first: grid positions are read from the model grids\n# by name, so this script never holds a second copy of the grid spacings.\n#\n# OUTLINE below is traced by Claude from the markup plan (251216-SD-1.0) at low resolution and\n# is NOT confirmed. Each slab edge sits EDGE_OFFSET outside its grid line (A120 end dimension).\n# Correct the OUTLINE table and rerun: keyed elements update in place, stale ones are deleted.\n#\n# Stable keys: same extensible-storage schema as foundation_datums.py (CFAdmin_SourceKey).\n#   SLAB           the slab\n#   EB-n           edge beam along outline edge n\n#   GB-g-n         grade beam segment n on grid g\n# Keyed elements whose key is no longer produced are deleted. Unkeyed elements are never touched.\n#\n# This file is the source. The Python node in Scripts/Foundation_Build.dyn holds a copy:\n# edit here, then sync the .dyn. No double quotes or backslashes, on purpose.\n#\n# OUT returns the log; read FAIL and WARN lines. Also written to foundation_build_log.txt.\nimport clr\nimport os\nimport traceback\n\nclr.AddReference('System')\nfrom System import Guid, String\nfrom System.Collections.Generic import List\n\nclr.AddReference('RevitServices')\nfrom RevitServices.Persistence import DocumentManager\nfrom RevitServices.Transactions import TransactionManager\nclr.AddReference('RevitAPI')\nfrom Autodesk.Revit.DB import (FilteredElementCollector, Level, Grid, Line, XYZ, CurveLoop,\n                               Floor, FloorType, FamilySymbol, Family, BuiltInCategory,\n                               BuiltInParameter, ElementId)\nfrom Autodesk.Revit.DB.Structure import StructuralType\nfrom Autodesk.Revit.DB.ExtensibleStorage import (Schema, SchemaBuilder, Entity,\n                                                 AccessLevel)\n\ndoc = DocumentManager.Instance.CurrentDBDocument\n\nNL = chr(10)\nLOG_DIR = os.path.join(os.environ.get('USERPROFILE', ''), 'Documents', 'Workspace',\n                       'CAD_Manager', 'Scripts')\n\nSCHEMA_GUID = Guid('5f0c2e7a-3b1d-4c8e-9a6f-2d4b7e1c9a30')\nSCHEMA_NAME = 'CFAdmin_SourceKey'\nFIELD = 'SourceKey'\n\n\ndef ft(feet, inches=0.0):\n    # Feet + inches to Revit internal decimal feet.\n    return float(feet) + float(inches) / 12.0\n\n\n# ---- inputs -------------------------------------------------------------------------------\nLEVEL_KEY = 'LVL-FF'\nSLAB_THICKNESS = ft(0, 6)\nSLAB_TYPE_NAME = 'CF Foundation Slab 6in'\nEDGE_W, EDGE_H = ft(1, 6), ft(1, 6)          # detail A\nGRADE_W, GRADE_H = ft(1, 6), ft(1, 6)        # detail B\nEDGE_TYPE_NAME = 'CF Edge Beam 18x18'\nGRADE_TYPE_NAME = 'CF Grade Beam 18x18'\nBEAM_FAMILY_FILE = 'Concrete-Rectangular Beam.rfa'\nBEAM_FAMILY_NAME = 'Concrete-Rectangular Beam'\nEDGE_OFFSET = ft(1, 5.25)                    # slab edge outside its grid line (A120)\n# Since the first run: the slab is redrawn as a structural floor, beams removed on the\n# structural engineer's instruction, others redrawn by hand (Matthew 2027-01-01).\n# False: report duplicate keys and stop if already built. True: rebuild from OUTLINE.\nREBUILD = False\n\n# Slab outline as grid intersections (numbered grid, lettered grid), traced, UNCONFIRMED.\nOUTLINE = [\n    ('1', 'A'), ('5', 'A'), ('5', 'G'), ('12', 'G'), ('12', 'C'), ('21', 'C'),\n    ('21', 'N'), ('20', 'N'), ('20', 'O'), ('10', 'O'), ('10', 'Q'), ('7', 'Q'),\n    ('7', 'P'), ('1', 'P'),\n]\n\nlog = []\ncounts = {}\n\n\ndef say(m):\n    log.append(str(m))\n\n\ndef tally(k):\n    counts[k] = counts.get(k, 0) + 1\n\n\ndef fmt(v):\n    sign = '-' if v < 0 else ''\n    v = abs(v)\n    f = int(v)\n    i = round((v - f) * 12.0, 3)\n    if i >= 12.0:\n        f, i = f + 1, 0.0\n    return '%s%d ft %g in' % (sign, f, i)\n\n\n# ---- stable keys --------------------------------------------------------------------------\ndef get_schema():\n    s = Schema.Lookup(SCHEMA_GUID)\n    if s is not None:\n        return s\n    b = SchemaBuilder(SCHEMA_GUID)\n    b.SetSchemaName(SCHEMA_NAME)\n    b.SetReadAccessLevel(AccessLevel.Public)\n    b.SetWriteAccessLevel(AccessLevel.Public)\n    b.AddSimpleField(FIELD, String)\n    return b.Finish()\n\n\ndef key_of(elem, schema):\n    ent = elem.GetEntity(schema)\n    if ent is None or not ent.IsValid():\n        return None\n    return ent.Get[String](FIELD)\n\n\ndef set_key(elem, schema, key):\n    ent = Entity(schema)\n    ent.Set[String](FIELD, key)\n    elem.SetEntity(ent)\n\n\ndef keyed_in(collector, schema):\n    out = {}\n    for e in collector:\n        k = key_of(e, schema)\n        if k:\n            out[k] = e\n    return out\n\n\n# ---- geometry helpers ---------------------------------------------------------------------\ndef grid_positions(schema):\n    # {name: coordinate}: x for numbered grids, y for lettered grids, read from the model.\n    pos = {}\n    for g in FilteredElementCollector(doc).OfClass(Grid):\n        k = key_of(g, schema)\n        if not k or not k.startswith('GRID-'):\n            continue\n        p0 = g.Curve.GetEndPoint(0)\n        p1 = g.Curve.GetEndPoint(1)\n        if abs(p0.X - p1.X) < 1e-6:\n            pos[g.Name] = p0.X\n        else:\n            pos[g.Name] = p0.Y\n    return pos\n\n\ndef area(pts):\n    a = 0.0\n    for i in range(len(pts)):\n        x0, y0 = pts[i]\n        x1, y1 = pts[(i + 1) % len(pts)]\n        a += x0 * y1 - x1 * y0\n    return a / 2.0\n\n\ndef offset_polygon(pts, d):\n    # Offsets a counter-clockwise polygon outward by d (inward if d < 0).\n    n = len(pts)\n    lines = []\n    for i in range(n):\n        x0, y0 = pts[i]\n        x1, y1 = pts[(i + 1) % n]\n        dx, dy = x1 - x0, y1 - y0\n        ln = (dx * dx + dy * dy) ** 0.5\n        nx, ny = dy / ln, -dx / ln\n        lines.append(((x0 + nx * d, y0 + ny * d), (dx, dy)))\n    out = []\n    for i in range(n):\n        (px, py), (ax, ay) = lines[i - 1]\n        (qx, qy), (bx, by) = lines[i]\n        den = ax * by - ay * bx\n        if abs(den) < 1e-9:\n            out.append((qx, qy))\n            continue\n        t = ((qx - px) * by - (qy - py) * bx) / den\n        out.append((px + ax * t, py + ay * t))\n    return out\n\n\ndef clip_axis_line(pts, vertical, c):\n    # Segments of the line x = c (vertical) or y = c inside polygon pts, as (start, end).\n    hits = []\n    n = len(pts)\n    for i in range(n):\n        x0, y0 = pts[i]\n        x1, y1 = pts[(i + 1) % n]\n        if vertical:\n            lo, hi = min(x0, x1), max(x0, x1)\n            if abs(y1 - y0) < 1e-9 and lo <= c < hi:\n                hits.append(y0)\n        else:\n            lo, hi = min(y0, y1), max(y0, y1)\n            if abs(x1 - x0) < 1e-9 and lo <= c < hi:\n                hits.append(x0)\n    hits.sort()\n    return [(hits[k], hits[k + 1]) for k in range(0, len(hits) - 1, 2)]\n\n\n# ---- types --------------------------------------------------------------------------------\ndef find_family_file():\n    roots = []\n    try:\n        for kv in doc.Application.GetLibraryPaths():\n            roots.append(kv.Value)\n    except Exception:\n        pass\n    roots.append(os.path.join('C:' + os.sep, 'ProgramData', 'Autodesk', 'RVT 2027', 'Libraries'))\n    for root in roots:\n        if not root or not os.path.isdir(root):\n            continue\n        for dirpath, _dirs, files in os.walk(root):\n            if BEAM_FAMILY_FILE in files:\n                return os.path.join(dirpath, BEAM_FAMILY_FILE)\n    return None\n\n\ndef beam_family():\n    for f in FilteredElementCollector(doc).OfClass(Family):\n        if f.Name == BEAM_FAMILY_NAME:\n            return f\n    path = find_family_file()\n    if path is None:\n        say('FAIL  %s not found in the Revit library paths. Load it by hand (Insert > Load'\n            ' Family), then rerun.' % BEAM_FAMILY_FILE)\n        tally('failures')\n        return None\n    doc.LoadFamily(path)\n    say('  load   %s' % path)\n    tally('families loaded')\n    for f in FilteredElementCollector(doc).OfClass(Family):\n        if f.Name == BEAM_FAMILY_NAME:\n            return f\n    say('FAIL  loaded %s but found no family named %s' % (path, BEAM_FAMILY_NAME))\n    tally('failures')\n    return None\n\n\ndef set_len_param(elem, names, value):\n    for n in names:\n        p = elem.LookupParameter(n)\n        if p is not None and not p.IsReadOnly:\n            p.Set(value)\n            return True\n    return False\n\n\ndef beam_type(fam, name, w, h):\n    syms = [doc.GetElement(i) for i in fam.GetFamilySymbolIds()]\n    for s in syms:\n        if s.Name == name:\n            t = s\n            break\n    else:\n        t = syms[0].Duplicate(name)\n        say('  type   %s created' % name)\n        tally('types created')\n    ok_w = set_len_param(t, ['b', 'Width'], w)\n    ok_h = set_len_param(t, ['h', 'Height', 'Depth'], h)\n    if not (ok_w and ok_h):\n        say('WARN  %s: could not set width/depth parameters (b/h not found)' % name)\n    if not t.IsActive:\n        t.Activate()\n    return t\n\n\ndef slab_type():\n    for ft_ in FilteredElementCollector(doc).OfClass(FloorType):\n        if ft_.Name == SLAB_TYPE_NAME:\n            return ft_\n    base = None\n    for ft_ in FilteredElementCollector(doc).OfClass(FloorType):\n        if ft_.IsFoundationSlab:\n            base = ft_\n            break\n    if base is None:\n        say('FAIL  no foundation slab type in the project to copy from')\n        tally('failures')\n        return None\n    t = base.Duplicate(SLAB_TYPE_NAME)\n    cs = t.GetCompoundStructure()\n    if cs is not None and cs.LayerCount == 1:\n        cs.SetLayerWidth(0, SLAB_THICKNESS)\n        t.SetCompoundStructure(cs)\n    else:\n        say('WARN  %s copied from %s; layer count is not 1, thickness not set'\n            % (SLAB_TYPE_NAME, base.Name))\n    say('  type   %s created from %s' % (SLAB_TYPE_NAME, base.Name))\n    tally('types created')\n    return t\n\n\n# ---- hand-edit guard ----------------------------------------------------------------------\ndef model_is_hand_edited(built, schema):\n    # built: {key: element} for every keyed beam and floor already in the model.\n    # Rules (Matthew 2027-01-01): the model as it stands is the approved design.\n    #   - the slab is a structural floor drawn by hand, not the keyed SLAB: not an edit to undo\n    #   - fewer keyed beams than OUTLINE makes: structural engineer's instruction, keep\n    #   - unkeyed beams: acceptable, never touched\n    #   - duplicate keys (a copy of a keyed beam carries its key): reported, not fixed\n    # So any earlier build means stop: a rerun would restore what was removed on purpose.\n    seen = {}\n    for bic in (BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_Floors):\n        for e in FilteredElementCollector(doc).OfCategory(bic).WhereElementIsNotElementType():\n            k = key_of(e, schema)\n            if k:\n                seen.setdefault(k, []).append(e.Id)\n    dups = sorted(k for k, ids in seen.items() if len(ids) > 1)\n    for k in dups:\n        say('WARN  duplicate key %s on elements %s' % (k, ', '.join(str(i) for i in seen[k])))\n        tally('duplicate keys')\n    say('  found  %d keyed elements, %d duplicate keys' % (len(seen), len(dups)))\n    return len(built) > 0\n\n\n# ---- build --------------------------------------------------------------------------------\ndef build(schema):\n    levels = keyed_in(FilteredElementCollector(doc).OfClass(Level), schema)\n    level = levels.get(LEVEL_KEY)\n    if level is None:\n        say('FAIL  level %s not found. Run Foundation_Datums.dyn first.' % LEVEL_KEY)\n        tally('failures')\n        return\n    pos = grid_positions(schema)\n    missing = sorted(set(a for a, _b in OUTLINE) | set(b for _a, b in OUTLINE))\n    missing = [m for m in missing if m not in pos]\n    if missing:\n        say('FAIL  grids missing from the model: %s. Run Foundation_Datums.dyn first.'\n            % ', '.join(missing))\n        tally('failures')\n        return\n\n    built = keyed_in(FilteredElementCollector(doc).OfCategory(\n        BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType(), schema)\n    built.update(keyed_in(FilteredElementCollector(doc).OfClass(Floor), schema))\n    if built and not REBUILD and model_is_hand_edited(built, schema):\n        say('STOP  foundation already built and approved as drawn; nothing changed. Set'\n            ' REBUILD = True to rebuild from OUTLINE (removed beams come back, edits are lost).')\n        tally('stopped')\n        return\n\n    grid_pts = [(pos[a], pos[b]) for a, b in OUTLINE]\n    if area(grid_pts) < 0:\n        grid_pts.reverse()\n    slab_pts = offset_polygon(grid_pts, EDGE_OFFSET)\n    eb_pts = offset_polygon(slab_pts, -EDGE_W / 2.0)\n    say('  outline  %d corners, slab area %.1f sf (traced, unconfirmed)'\n        % (len(slab_pts), area(slab_pts)))\n\n    produced = set()\n\n    # -- slab\n    say('')\n    say('== SLAB')\n    stype = slab_type()\n    floors = keyed_in(FilteredElementCollector(doc).OfClass(Floor), schema)\n    if stype is not None:\n        slab = floors.get('SLAB')\n        want = area(slab_pts)\n        if slab is not None:\n            p = slab.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED)\n            have = p.AsDouble() if p else -1\n            if abs(have - want) > 0.01 or slab.GetTypeId() != stype.Id:\n                doc.Delete(slab.Id)\n                slab = None\n                say('  replace slab (outline or type changed)')\n        if slab is None:\n            loop = CurveLoop()\n            for i in range(len(slab_pts)):\n                x0, y0 = slab_pts[i]\n                x1, y1 = slab_pts[(i + 1) % len(slab_pts)]\n                loop.Append(Line.CreateBound(XYZ(x0, y0, 0), XYZ(x1, y1, 0)))\n            loops = List[CurveLoop]()\n            loops.Add(loop)\n            slab = Floor.Create(doc, loops, stype.Id, level.Id)\n            set_key(slab, schema, 'SLAB')\n            say('  create slab %s, %.1f sf, top at 0 ft' % (SLAB_TYPE_NAME, want))\n            tally('slabs created')\n        else:\n            say('  ok     slab %.1f sf' % want)\n            tally('slabs unchanged')\n        produced.add('SLAB')\n\n    # -- beams\n    fam = beam_family()\n    if fam is None:\n        return\n    etype = beam_type(fam, EDGE_TYPE_NAME, EDGE_W, EDGE_H)\n    gtype = beam_type(fam, GRADE_TYPE_NAME, GRADE_W, GRADE_H)\n    beams = keyed_in(FilteredElementCollector(doc).OfCategory(\n        BuiltInCategory.OST_StructuralFraming).WhereElementIsNotElementType(), schema)\n\n    jobs = []\n    for i in range(len(eb_pts)):\n        jobs.append(('EB-%d' % (i + 1), etype, eb_pts[i], eb_pts[(i + 1) % len(eb_pts)]))\n    for name, c in sorted(pos.items(), key=lambda kv: kv[0]):\n        vertical = name.isdigit()\n        for n, (s, e) in enumerate(clip_axis_line(eb_pts, vertical, c)):\n            a, b = ((c, s), (c, e)) if vertical else ((s, c), (e, c))\n            jobs.append(('GB-%s-%d' % (name, n + 1), gtype, a, b))\n\n    say('')\n    say('== BEAMS')\n    for key, sym, (ax, ay), (bx, by) in jobs:\n        line = Line.CreateBound(XYZ(ax, ay, 0), XYZ(bx, by, 0))\n        inst = beams.get(key)\n        if inst is None:\n            inst = doc.Create.NewFamilyInstance(line, sym, level, StructuralType.Beam)\n            set_key(inst, schema, key)\n            tally('beams created')\n        else:\n            changed = False\n            cur = inst.Location.Curve\n            if (cur.GetEndPoint(0).DistanceTo(line.GetEndPoint(0)) > 1e-6 or\n                    cur.GetEndPoint(1).DistanceTo(line.GetEndPoint(1)) > 1e-6):\n                inst.Location.Curve = line\n                changed = True\n            if inst.GetTypeId() != sym.Id:\n                inst.ChangeTypeId(sym.Id)\n                changed = True\n            tally('beams updated' if changed else 'beams unchanged')\n        produced.add(key)\n    say('  %d edge beam segments, %d grade beam segments'\n        % (len([j for j in jobs if j[0].startswith('EB-')]),\n           len([j for j in jobs if j[0].startswith('GB-')])))\n\n    # Grid lines closer to each other, or to the edge beam, than one beam width overlap.\n    xs = sorted(v for k, v in pos.items() if k.isdigit())\n    ys = sorted(v for k, v in pos.items() if not k.isdigit())\n    for axis, vals in (('numbered', xs), ('lettered', ys)):\n        for i in range(len(vals) - 1):\n            if vals[i + 1] - vals[i] < GRADE_W:\n                say('WARN  %s grids %s apart: their grade beams overlap'\n                    % (axis, fmt(vals[i + 1] - vals[i])))\n\n    # -- stale keyed elements\n    for coll in (beams, floors):\n        for k, e in coll.items():\n            if (k == 'SLAB' or k.startswith('EB-') or k.startswith('GB-')) and k not in produced:\n                doc.Delete(e.Id)\n                say('  delete stale %s' % k)\n                tally('stale deleted')\n\n\ndef run():\n    if doc.IsFamilyDocument:\n        say('ABORT a family document is open. Open the project first.')\n        return\n    say('PROJECT: %s' % doc.Title)\n    try:\n        build(get_schema())\n    except Exception:\n        say('FAIL build:')\n        say(traceback.format_exc())\n        tally('failures')\n    say('')\n    summary = ', '.join('%s %d' % (k, v) for k, v in sorted(counts.items()))\n    say('SUMMARY: ' + (summary or 'nothing to do'))\n\n\ntry:\n    TransactionManager.Instance.EnsureInTransaction(doc)\n    run()\n    TransactionManager.Instance.TransactionTaskDone()\nexcept Exception:\n    say('FAIL transaction:')\n    say(traceback.format_exc())\n    try:\n        TransactionManager.Instance.ForceCloseTransaction()\n    except Exception:\n        pass\n\ntry:\n    with open(os.path.join(LOG_DIR, 'foundation_build_log.txt'), 'w') as fh:\n        fh.write(NL.join(log))\nexcept Exception as exc:\n    say('WARN could not write log file: %s' % exc)\n\nOUT = NL.join(log)\n",
+      "Engine": "PythonNet3",
+      "VariableInputPorts": true,
+      "Id": "9e1f3a5b7c2d4e6f8a0b1c2d3e4f5a6b",
+      "NodeType": "PythonScriptNode",
+      "Inputs": [],
+      "Outputs": [
+        {
+          "Id": "0a2b4c6d8e1f3a5b7c9d0e2f4a6b8c1d",
+          "Name": "OUT",
+          "Description": "Result of the python script",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Runs an embedded Python script."
+    },
+    {
+      "ConcreteType": "CoreNodeModels.Watch, CoreNodeModels",
+      "WatchWidth": 420.0,
+      "WatchHeight": 300.0,
+      "Id": "1b3c5d7e9f2a4b6c8d0e1f3a5b7c9d2e",
+      "NodeType": "ExtensionNode",
+      "Inputs": [
+        {
+          "Id": "2c4d6e8f0a3b5c7d9e1f2a4b6c8d0e3f",
+          "Name": "",
+          "Description": "Node to evaluate.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Outputs": [
+        {
+          "Id": "3d5e7f9a1b4c6d8e0f2a3b5c7d9e1f4a",
+          "Name": "",
+          "Description": "Watch contents.",
+          "UsingDefaultValue": false,
+          "Level": 2,
+          "UseLevels": false,
+          "KeepListStructure": false
+        }
+      ],
+      "Replication": "Disabled",
+      "Description": "Visualizes a node's output"
+    }
+  ],
+  "Connectors": [
+    {
+      "Start": "0a2b4c6d8e1f3a5b7c9d0e2f4a6b8c1d",
+      "End": "2c4d6e8f0a3b5c7d9e1f2a4b6c8d0e3f",
+      "Id": "4e6f8a0b2c5d7e9f1a3b4c6d8e0f2a5b",
+      "IsHidden": "False"
+    }
+  ],
+  "Dependencies": [],
+  "NodeLibraryDependencies": [],
+  "EnableLegacyPolyCurveBehavior": true,
+  "Thumbnail": "",
+  "GraphDocumentationURL": null,
+  "ExtensionWorkspaceData": [
+    {
+      "ExtensionGuid": "28992e1d-abb9-417f-8b1b-05e053bee670",
+      "Name": "Properties",
+      "Version": "4.2",
+      "Data": {}
+    }
+  ],
+  "Author": "",
+  "Linting": {
+    "activeLinter": "None",
+    "activeLinterId": "7b75fb44-43fd-4631-a878-29f4d5d8399a",
+    "warningCount": 0,
+    "errorCount": 0
+  },
+  "Bindings": [],
+  "View": {
+    "Dynamo": {
+      "ScaleFactor": 1.0,
+      "HasRunWithoutCrash": false,
+      "IsVisibleInDynamoLibrary": true,
+      "Version": "4.2.2.6377",
+      "RunType": "Manual",
+      "RunPeriod": "1000"
+    },
+    "Camera": {
+      "Name": "_Background Preview",
+      "EyeX": -17.0,
+      "EyeY": 24.0,
+      "EyeZ": 50.0,
+      "LookX": 12.0,
+      "LookY": -13.0,
+      "LookZ": -58.0,
+      "UpX": 0.0,
+      "UpY": 1.0,
+      "UpZ": 0.0
+    },
+    "ConnectorPins": [],
+    "NodeViews": [
+      {
+        "Id": "9e1f3a5b7c2d4e6f8a0b1c2d3e4f5a6b",
+        "Name": "Foundation Build (slab + beams)",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 25.0,
+        "Y": 59.0
+      },
+      {
+        "Id": "1b3c5d7e9f2a4b6c8d0e1f3a5b7c9d2e",
+        "Name": "Log",
+        "IsSetAsInput": false,
+        "IsSetAsOutput": false,
+        "Excluded": false,
+        "ShowGeometry": true,
+        "X": 420.0,
+        "Y": 59.0
+      }
+    ],
+    "Annotations": [],
+    "X": 0.0,
+    "Y": 0.0,
+    "Zoom": 1.0
+  }
+}
